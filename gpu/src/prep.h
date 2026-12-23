@@ -28,6 +28,8 @@ int prep_run(int W, int H, const uint8_t *rgb, const uint8_t *tmask, const uint8
              int patch, int probes, int maxslots, PrepOut *o);
 /* Next n accepted values of g_rand_int_range(prng, 0, ncorp), sequentially (continues after the order shuffle). */
 void rng_fill(PrepOut *o, uint32_t *dst, uint64_t n);
+void rng_state(PrepOut *o, uint32_t *mt, uint32_t *mti);
+void rng_peek(PrepOut *o, uint32_t *dst, uint64_t n);
 void prep_free(PrepOut *o);
 #ifdef __cplusplus
 }

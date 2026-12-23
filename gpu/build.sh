@@ -14,6 +14,6 @@ if [ $mode = emu ] || [ $mode = all ]; then
   g++ build/engine_emu${SUF:-}.o $OBJS -o build/engine_emu${SUF:-} $GLL -lm
 fi
 if [ $mode = cuda ] || [ $mode = all ]; then
-  /usr/local/cuda/bin/nvcc -O3 -arch=sm_86 -DUSE_CUDA ${EXTRA:-} -x cu -c src/engine.cu -o build/engine_cuda${SUF:-}.o
+  /usr/local/cuda/bin/nvcc -O3 -arch=sm_86 -DUSE_CUDA -DJUMP_TABLE_PATH=\"$PWD/data/mtjump_L131072_S128.bin\" -std=c++17 -Xcompiler -mavx2 ${EXTRA:-} -x cu -c src/engine.cu -o build/engine_cuda${SUF:-}.o
   /usr/local/cuda/bin/nvcc -arch=sm_86 build/engine_cuda${SUF:-}.o $OBJS -o build/engine_cuda${SUF:-} $GLL -lm
 fi
