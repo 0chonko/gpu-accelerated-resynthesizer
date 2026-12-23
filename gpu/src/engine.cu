@@ -318,6 +318,7 @@ HD static inline uint32_t scan_load(const Dev &d, uint32_t k, int which)
 #endif
 /* B/G: exclusive prefix of draws over the window (one block; chunked per thread).  which=0: window [P,wend) from oP, offsets
    used by the consistency check.  which=1: window after the commit, from oP2 (computes P2/oP2). */
+#define SCAN_CACHE 64
 HD static void ph_scan(const Dev &d, int which, uint32_t tid, uint32_t nt, uint64_t *sh)
 {
   Ctl &c = *d.ctl; const uint32_t P0 = c.P, wend = wend_of(d, P0, c.E);
@@ -331,12 +332,14 @@ HD static void ph_scan(const Dev &d, int which, uint32_t tid, uint32_t nt, uint6
   }
   const uint32_t we = wend_of(d, Ps, c.E), n = we - Ps;
   const uint32_t cs = (n + nt - 1) / nt, s0 = tid * cs < n ? tid * cs : n, s1 = s0 + cs < n ? s0 + cs : n;
-  uint64_t sum = 0;
-  for (uint32_t q = s0; q < s1; q++) sum += guess_of(d, Ps + q, which, 1);
+  uint64_t sum = 0; uint32_t gv[SCAN_CACHE];   /* each guess is loaded once (5 uncached loads per target) */
+  const bool cached = (s1 - s0) <= SCAN_CACHE;
+  if (cached) for (uint32_t q = s0; q < s1; q++) { gv[q - s0] = guess_of(d, Ps + q, which, 1); sum += gv[q - s0]; }
+  else for (uint32_t q = s0; q < s1; q++) sum += guess_of(d, Ps + q, which, 1);
   sh[tid] = sum; BSYNC();
   for (uint32_t o = 1; o < nt; o <<= 1) { uint64_t a = tid >= o ? sh[tid - o] : 0; BSYNC(); sh[tid] += a; BSYNC(); }
   uint64_t run = o0 + (tid ? sh[tid - 1] : 0);
-  for (uint32_t q = s0; q < s1; q++) { out[q] = run; run += guess_of(d, Ps + q, which, 2); }
+  for (uint32_t q = s0; q < s1; q++) { out[q] = run; run += cached ? gv[q - s0] : guess_of(d, Ps + q, which, 2); }
   if (tid == nt - 1) out[n] = o0 + sh[tid];
 }
 
@@ -356,9 +359,15 @@ HD static void ph_C(const Dev &d, uint32_t lane, uint32_t gw, uint32_t nw)
       if (cur != d.srcp[b + e]) bits |= 1;
     }
     const uint32_t es = d.estop[r];
+#ifdef __CUDA_ARCH__
+    const bool srcchg = __any_sync(0xffffffffu, bits & 1);   /* changed sources already force a redo with the heuristic: the skip check cannot add information */
+#else
+    const bool srcchg = false;
+#endif
+    if (!srcchg)
     for (uint32_t e = lane; e <= es && e < cnt; e += 32) {
-      int32_t cp = cand_of(d, d.srcp[b + e], d.soff[b + e]); if (cp < 0) continue;
-      bool dup = false; for (uint32_t e2 = 0; e2 < e; e2++) if (cand_of(d, d.srcp[b + e2], d.soff[b + e2]) == cp) { dup = true; break; }
+      int32_t cp = d.cand[b + e]; if (cp < 0) continue;   /* sources unchanged: the stored candidates are the current ones */
+      bool dup = false; for (uint32_t e2 = 0; e2 < e; e2++) if (d.cand[b + e2] == cp) { dup = true; break; }
       if (dup) continue;
       size_t ci = (size_t)uy(cp) * W + ux(cp);
       bool ext = (uint32_t)d.rprob[ci] == k + 1 && d.fmW[ci] >= k;
@@ -904,7 +913,7 @@ int main(int argc, char **argv)
   size_t pixels = (size_t)W * H;
   uint8_t *rgb = (uint8_t *)malloc(pixels * 3), *tm = (uint8_t *)malloc(pixels), *cm = (uint8_t *)malloc(pixels);
   if (!read_exact(argv[3], rgb, pixels * 3) || !read_exact(argv[4], tm, pixels) || !read_exact(argv[5], cm, pixels)) return 2;
-  if (patch > 64 || patch < 1) { fprintf(stderr, "engine5: patch must be 1..64\n"); return 2; }
+  if (patch > 64 || patch < 1) { fprintf(stderr, "engine6: patch must be 1..64\n"); return 2; }
   size_t tcount_est = 0; for (size_t i = 0; i < pixels; i++) tcount_est += tm[i] == 255;
   int Wn = getenv("ENGINE_WINDOW") ? atoi(getenv("ENGINE_WINDOW")) : 1024;
   if (!getenv("ENGINE_WINDOW")) { double nt_ = 2.5 * sqrt((double)tcount_est); int e_ = (int)floor(log2(nt_) + 0.3); Wn = 1 << (e_ < 6 ? 6 : e_ > 13 ? 13 : e_); }
@@ -1108,7 +1117,7 @@ int main(int argc, char **argv)
   cudaGraph_t graph; cudaGraphExec_t gexec; cudaStream_t strm;
   int batch = getenv("ENGINE_BATCH") ? atoi(getenv("ENGINE_BATCH")) : 32;
   const bool ptime = getenv("ENGINE_PHASETIME") != nullptr;
-  const char *pname[] = {"A+scanB", "C", "D+E", "F+scanG", "G(+idx,tinfo)", "K1 probes", "I+Z"};
+  const char *pname[] = {"A+scanB", "C", "D", "E", "F+scanG", "G(+idx,tinfo)", "K1 probes", "I+Z", "-"};
   std::vector<cudaEvent_t> pev; double pacc[16] = {0}; long long prounds = 0;
   /* ENGINE_DUMP_PROBES=path,stride,cap (with ENGINE_PHASETIME): dump every stride-th round's probe batch (TInfo, 500 corpus indices, K1 result) */
   bool dump_on = false; FILE *dumpf = nullptr; long dstride = 1, dcap = 0, dcount = 0; Ctl *d_ctlsave = nullptr;
@@ -1119,7 +1128,7 @@ int main(int argc, char **argv)
     if (timed) CK(cudaEventRecord(pev[0], st)); ph = 1;
     q_AB<<<grid, BS, 0, st>>>(d); mark();
     q_C<<<grid, BS, 0, st>>>(d); mark(); 
-#ifdef SPLIT_DE
+#ifndef MERGED_DE
       q_D2<<<grid, BS, 0, st>>>(d); mark(); q_E2<<<grid, BS, 0, st>>>(d); mark();
 #else
       q_DE<<<grid, BS, 0, st>>>(d); mark();
@@ -1185,7 +1194,7 @@ int main(int argc, char **argv)
             if (sv.nr > 0 && d.kb) { uint32_t nr = sv.nr, hdr[4] = {nr, sv.pass, (uint32_t)probes, 0}; std::vector<TInfo> ti(nr); std::vector<uint32_t> ix((size_t)nr * NPR), ok(nr);
               d2h(ti.data(), d.tinfo, nr); d2h(ix.data(), d.idxb, (size_t)nr * NPR); d2h(ok.data(), d.outk, nr);
               fwrite(hdr, 4, 4, dumpf); fwrite(ti.data(), sizeof(TInfo), nr, dumpf); fwrite(ix.data(), 4, (size_t)nr * NPR, dumpf); fwrite(ok.data(), 4, nr, dumpf); dcount++; } }
-          Ctl s0; d2h(&s0, d.ctl, 1); if (s0.status == ST_RUN || s0.status == ST_NEED_CHUNK) { prounds++; for (int p = 0; p < 7; p++) { float ms; CK(cudaEventElapsedTime(&ms, pev[p], pev[p + 1])); pacc[p] += ms; } }
+          Ctl s0; d2h(&s0, d.ctl, 1); if (s0.status == ST_RUN || s0.status == ST_NEED_CHUNK) { prounds++; for (int p = 0; p < 8; p++) { float ms; CK(cudaEventElapsedTime(&ms, pev[p], pev[p + 1])); pacc[p] += ms; } }
         } else {
         for (int i = 0; i < batch; i++) CK(cudaGraphLaunch(gexec, strm));
         CK(cudaStreamSynchronize(strm)); }
@@ -1229,7 +1238,7 @@ int main(int argc, char **argv)
     t_kern += now() - c;
     d2h(&cur, d.ctl, 1);
     if (cur.status == ST_BROKEN) {
-      fprintf(stderr, "engine5: internal error, stream base %llu != committed draws %llu in round %llu; no output written\n",
+      fprintf(stderr, "engine6: internal error, stream base %llu != committed draws %llu in round %llu; no output written\n",
               (unsigned long long)cur.oP2, (unsigned long long)cur.draws, (unsigned long long)cur.rounds);
 #ifdef USE_CUDA
       pstop.store(true); if (prod.joinable()) prod.join();
@@ -1240,9 +1249,9 @@ int main(int argc, char **argv)
   }
 #ifdef USE_CUDA
   pstop.store(true); if (prod.joinable()) prod.join();
-  if (ptime) { double tot = 0; for (int p = 0; p < 7; p++) tot += pacc[p];
+  if (ptime) { double tot = 0; for (int p = 0; p < 8; p++) tot += pacc[p];
     fprintf(stderr, "PHASETIME rounds=%lld total/round=%.1f us (events between kernels, includes launch gaps; the first node includes the previous round's tail)\n", prounds, 1000.0 * tot / (prounds ? prounds : 1));
-    for (int p = 0; p < 7; p++) fprintf(stderr, "PHASETIME  %-10s %7.1f us\n", pname[p], 1000.0 * pacc[p] / (prounds ? prounds : 1)); }
+    for (int p = 0; p < 8; p++) fprintf(stderr, "PHASETIME  %-10s %7.1f us\n", pname[p], 1000.0 * pacc[p] / (prounds ? prounds : 1)); }
 #endif
 #ifdef TEST_BASE
   { Ctl z; d2h(&z, d.ctl, 1); int64_t D = (int64_t)z.bad[4];
