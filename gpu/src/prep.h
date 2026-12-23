@@ -16,6 +16,7 @@ typedef struct PrepOut {
   int32_t *cpts;       /* ncorp: corpus points, x | y<<16, raster order */
   uint16_t metric[512];
   int32_t *nb[2];      /* [type] N*patch neighbour positions (x|y<<16), self first; type0 = pass 1, type1 = later passes */
+  int32_t *nj[2];      /* [type] N*patch: target index of the neighbour (or -1 for context) */
   uint8_t *nc[2];     /* [type] N neighbour counts */
   int32_t *rend[2];    /* [type] N: exclusive end index of the round containing target i */
   int rounds[2];       /* host-planned rounds per pass type */
