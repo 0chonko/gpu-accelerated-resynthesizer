@@ -22,8 +22,23 @@ typedef struct PrepOut {
   int rounds[2];       /* host-planned rounds per pass type */
   double t_load, t_prep, t_order, t_offsets, t_plan; /* seconds */
   void *priv;
+  /* added by engine5_plan */
+  uint8_t *hv0;        /* W*H: 1 = context pixel that has a value from the start (not target, not transparent) */
+  uint32_t hist[768];  /* corpus colour histogram (mask==255): r[256], g[256], b[256] */
+  uint64_t histn;      /* number of corpus pixels counted */
+  int nthreads;        /* host threads used by preparation */
+  double t_pack;       /* raster scan + packing + histogram */
 } PrepOut;
 
+/* prep_run_ex with want_plan=0 skips the host neighbour plan (o->nb/nj/nc stay NULL): the engine plans on the GPU.
+   o->hv0 is always filled.  prep_offsets returns the sorted offset prefix (radius R) as interleaved int32 x,y pairs
+   (malloc'd, caller frees); *complete=1 when the list is the whole GLib-sorted domain. */
+int prep_run_ex(int W, int H, const uint8_t *rgb, const uint8_t *tmask, const uint8_t *cmask,
+                int patch, int probes, int maxslots, int want_plan, PrepOut *o,
+                void (*after_pack)(PrepOut *, void *), void *ctx);
+/* after_pack (optional) is called once the maps, corpus list, histogram, metric, N and passN are final; tpos is not yet. */
+int prep_offsets(const PrepOut *o, long R, int32_t **xy, int *K, int *complete);
+long prep_initial_radius(void);
 /* Returns 0 on success.  rgb: W*H*3, tmask/cmask: W*H (255/0). */
 int prep_run(int W, int H, const uint8_t *rgb, const uint8_t *tmask, const uint8_t *cmask,
              int patch, int probes, int maxslots, PrepOut *o);
