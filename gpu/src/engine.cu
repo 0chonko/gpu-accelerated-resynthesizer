@@ -22,6 +22,9 @@
 #include <time.h>
 #include <math.h>
 #include <vector>
+#include <thread>
+#include <atomic>
+#include <chrono>
 #include "prep.h"
 #include "score/common.h"   /* TInfo, probe_range: the standalone scoring kernel K1 */
 #ifdef USE_CUDA
@@ -50,7 +53,7 @@ namespace cg = cooperative_groups;
 #define PROBE_ORDER 1
 #endif
 #ifndef H_ALLPAIRS
-#define H_ALLPAIRS 0
+#define H_ALLPAIRS 1
 #endif
 #ifndef BS
 #define BS 128
@@ -58,12 +61,18 @@ namespace cg = cooperative_groups;
 #define INF32 0xFFFFFFFFu
 #define OUT_OF_CORPUS_COST (65535u * 3u)   /* MAX_WEIGHT * img_match_bpp, map weight 0 */
 
-enum { ST_RUN = 0, ST_NEED_CHUNK = 1, ST_DONE = 2 };
+enum { ST_RUN = 0, ST_NEED_CHUNK = 1, ST_DONE = 2, ST_BROKEN = 3 };
 
 struct Ctl {
-  uint32_t status, pass, P, E, P2, firstbad, nset, nr, ntouched, betters, cpold, npred;
+  uint32_t status, pass, P, E, P2, firstbad, nset, nr, ntouched, betters, cpold, npred, blkdone, pad1;
   uint64_t oP, oP2, gend;
   uint64_t rounds, committed, firstEv, redoH, redoR, perfectEv, draws;
+#ifdef TEST_BASE   /* test only: first round whose base offset differs from the number of committed draws */
+  uint64_t bad[10];
+#endif
+#if defined(TEST_COUNT_STALE) || defined(TEST_CHECK_HEUR) || defined(TEST_CHECK_LATE)
+  uint64_t stale[4];   /* test only: [0],[1] offB/offG scan loads differing from an uncached re-read; [2] heuristic scores differing from a recomputation, [3] of those, right when re-read uncached */
+#endif
 };
 
 struct Dev {
@@ -78,7 +87,7 @@ struct Dev {
   /* per target */
   int32_t *sv, *old; uint16_t *lastDraws;
   /* maps (W*H) */
-  uint32_t *rprob, *scratch, *fmW, *touched;
+  uint64_t *rprob; uint32_t *fmW, *touched;   /* rprob: (round stamp << 32) | (last marker index + 1); atomicMax = last writer wins */
   /* window ring, per slot r = k & wm; arrays with stride P are indexed r*P+e */
   int32_t *srcp, *soff, *cand, *marks, *roff; uint32_t *pix, *rpix, *cscore; uint8_t *cskip;
   uint32_t *hbest, *rdraws, *kindf, *fsc; int32_t *hpt, *fwin;
@@ -89,6 +98,9 @@ struct Dev {
   /* probe-kernel probe path (queued driver): per set target a TInfo, 500 probe indices, one result key */
   int kb; TInfo *tinfo; uint32_t *idxb, *outk, *rpos; const uint16_t *metric256;
   Ctl *ctl;
+#ifdef TEST_LOG   /* test only: 4 words per commit (offset, heuristic score, final score, source), compared between runs afterwards */
+  uint32_t *clog; uint64_t lbase[6];
+#endif
 };
 
 /* ---- atomics: real ones in device code; host code (emulation) loops lanes sequentially ---- */
@@ -136,6 +148,14 @@ HD static inline uint64_t ld64(const uint64_t *p)
 HD static inline int ux(int32_t p) { return p & 0xffff; }
 HD static inline int uy(int32_t p) { return (int)((uint32_t)p >> 16); }
 HD static inline int32_t pk(int x, int y) { return (int32_t)((uint32_t)x | ((uint32_t)y << 16)); }
+HD static inline void a_max64(uint64_t *p, uint64_t v)
+{
+#ifdef __CUDA_ARCH__
+  atomicMax((unsigned long long *)p, (unsigned long long)v);
+#else
+  if (v > *p) *p = v;
+#endif
+}
 HD static inline uint32_t a_min32r(uint32_t *p, uint32_t v)
 {
 #ifdef __CUDA_ARCH__
@@ -188,6 +208,7 @@ HD static inline uint32_t pcost(const Dev &d, uint32_t r, uint32_t i, int px, in
 HD static inline uint32_t hscore(const Dev &d, uint32_t r, uint32_t cnt, int px, int py)
 {
   uint32_t sum = 0;
+  #pragma unroll 4
   for (uint32_t i = 0; i < cnt; i++) sum += pcost(d, r, i, px, py);
   return sum;
 }
@@ -226,16 +247,24 @@ HD static inline int32_t cand_of(const Dev &d, int32_t s, int32_t off)
   return pk(cx, cy);
 }
 HD static inline uint32_t wend_of(const Dev &d, uint32_t P, uint32_t E) { uint32_t e = P + (uint32_t)d.Wn; return e < E ? e : E; }
+/* draws_of also runs in the last block of kernel F, right after other blocks wrote the values: uncached loads keep the guesses fresh.
+   A stale value would only cost a redo, never change the output. */
+#ifdef TEST_PLAIN_LOADS   /* test only: restore the cached loads */
+#define VQ const
+#else
+#define VQ volatile const
+#endif
 HD static inline uint32_t draws_of(const Dev &d, uint32_t k)   /* actual draws if evaluated and random phase done, else prediction */
 {
   const uint32_t r = k & d.wm;
-  if (d.evald[r]) { if (d.perf[r]) return 0;
+  if (*(VQ uint8_t *)&d.evald[r]) {
+    if (*(VQ uint8_t *)&d.perf[r]) return 0;
 #ifdef OLDDRAWS
     if (d.rd[r]) return d.rdraws[r]; return d.lastDraws[k]; }
 #else
-    return d.rd[r] ? d.rdraws[r] : (uint32_t)d.probes; }
+    return *(VQ uint8_t *)&d.rd[r] ? *(VQ uint32_t *)&d.rdraws[r] : (uint32_t)d.probes; }
 #endif
-  if (d.pdeps[r] != 255) return d.pperf[r] ? 0u : (uint32_t)d.probes;     /* stale-heuristic prediction */
+  if (*(VQ uint8_t *)&d.pdeps[r] != 255) return *(VQ uint8_t *)&d.pperf[r] ? 0u : (uint32_t)d.probes;     /* stale-heuristic prediction */
   return d.lastDraws[k];
 }
 
@@ -259,6 +288,33 @@ HD static void ph_A(const Dev &d, uint32_t gt, uint32_t nt)
   }
 }
 
+#ifdef TEST_BAD_GUESS
+HD static inline uint32_t guess_of(const Dev &d, uint32_t k, int which, uint32_t salt)
+{
+  uint32_t v = draws_of(d, k); if (which == 0) return v;
+  uint32_t h = (k * 2654435761u) ^ (d.ctl->rounds * 40503u) ^ (TEST_BAD_GUESS == 2 ? salt * 977u : 0u); h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
+  return (h & 63) == 0 ? (v ? 0u : (uint32_t)d.probes) : v;
+}
+#else
+#define guess_of(d, k, which, salt) SCAN_LOAD(d, k, which)
+#endif
+#ifdef TEST_COUNT_STALE   /* test only: draws_of has plain loads (needs TEST_PLAIN_LOADS); compare with uncached ones.  TEST_COUNT_STALE = bit mask of the scans that keep the plain value */
+HD static inline uint32_t draws_vol(const Dev &d, uint32_t k)
+{
+  const uint32_t r = k & d.wm; typedef volatile const uint8_t V8; typedef volatile const uint32_t V32;
+  if (*(V8 *)&d.evald[r]) { if (*(V8 *)&d.perf[r]) return 0; return *(V8 *)&d.rd[r] ? *(V32 *)&d.rdraws[r] : (uint32_t)d.probes; }
+  if (*(V8 *)&d.pdeps[r] != 255) return *(V8 *)&d.pperf[r] ? 0u : (uint32_t)d.probes;
+  return d.lastDraws[k];
+}
+HD static inline uint32_t scan_load(const Dev &d, uint32_t k, int which)
+{
+  uint32_t a = draws_of(d, k), b = draws_vol(d, k); if (a != b) a_add64(&d.ctl->stale[which], 1);
+  return ((TEST_COUNT_STALE >> which) & 1) ? a : b;
+}
+#define SCAN_LOAD(d, k, which) scan_load(d, k, which)
+#else
+#define SCAN_LOAD(d, k, which) draws_of(d, k)
+#endif
 /* B/G: exclusive prefix of draws over the window (one block; chunked per thread).  which=0: window [P,wend) from oP, offsets
    used by the consistency check.  which=1: window after the commit, from oP2 (computes P2/oP2). */
 HD static void ph_scan(const Dev &d, int which, uint32_t tid, uint32_t nt, uint64_t *sh)
@@ -275,11 +331,11 @@ HD static void ph_scan(const Dev &d, int which, uint32_t tid, uint32_t nt, uint6
   const uint32_t we = wend_of(d, Ps, c.E), n = we - Ps;
   const uint32_t cs = (n + nt - 1) / nt, s0 = tid * cs < n ? tid * cs : n, s1 = s0 + cs < n ? s0 + cs : n;
   uint64_t sum = 0;
-  for (uint32_t q = s0; q < s1; q++) sum += draws_of(d, Ps + q);
+  for (uint32_t q = s0; q < s1; q++) sum += guess_of(d, Ps + q, which, 1);
   sh[tid] = sum; BSYNC();
   for (uint32_t o = 1; o < nt; o <<= 1) { uint64_t a = tid >= o ? sh[tid - o] : 0; BSYNC(); sh[tid] += a; BSYNC(); }
   uint64_t run = o0 + (tid ? sh[tid - 1] : 0);
-  for (uint32_t q = s0; q < s1; q++) { out[q] = run; run += draws_of(d, Ps + q); }
+  for (uint32_t q = s0; q < s1; q++) { out[q] = run; run += guess_of(d, Ps + q, which, 2); }
   if (tid == nt - 1) out[n] = o0 + sh[tid];
 }
 
@@ -304,7 +360,7 @@ HD static void ph_C(const Dev &d, uint32_t lane, uint32_t gw, uint32_t nw)
       bool dup = false; for (uint32_t e2 = 0; e2 < e; e2++) if (cand_of(d, d.srcp[b + e2], d.soff[b + e2]) == cp) { dup = true; break; }
       if (dup) continue;
       size_t ci = (size_t)uy(cp) * W + ux(cp);
-      bool ext = d.rprob[ci] == k && d.fmW[ci] >= k;
+      bool ext = (uint32_t)d.rprob[ci] == k + 1 && d.fmW[ci] >= k;
       if (ext != (bool)((d.skip[r] >> e) & 1)) bits |= 2;
     }
     if (lane == 0 && !d.perf[r] && d.offused[r] != (int64_t)d.offB[q]) bits |= 4;
@@ -319,9 +375,12 @@ HD static void ph_D(const Dev &d, uint32_t gt, uint32_t nt)
   uint32_t fb = ld32(&c.firstbad); if (fb > wend) fb = wend;
   for (uint32_t it = gt; it < (fb - P0) * Pp; it += nt) {
     uint32_t q = it / Pp, m = it % Pp, k = P0 + q, r = k & d.wm;
-    if (m < d.nm[r]) { int32_t cc = d.marks[(size_t)r * Pp + m]; a_max32(&d.scratch[(size_t)uy(cc) * d.W + ux(cc)], k + 1); }
+    if (m < d.nm[r]) { int32_t cc = d.marks[(size_t)r * Pp + m]; a_max64(&d.rprob[(size_t)uy(cc) * d.W + ux(cc)], ((uint64_t)(c.rounds + 1) << 32) | (k + 1)); }
     if (m == 0) {
       uint32_t dr = d.perf[r] ? 0u : d.rdraws[r];
+#ifdef TEST_LOG
+      { uint32_t *l = d.clog + 4 * (d.lbase[c.pass] + k); l[0] = (uint32_t)d.offused[r]; l[1] = d.hbest[r]; l[2] = d.fsc[r]; l[3] = (uint32_t)d.fwin[r]; }
+#endif
       d.lastDraws[k] = (uint16_t)dr;
       if (d.sv[k] != d.old[k]) a_add32(&c.betters, 1);
       a_add64(&c.draws, dr); a_add64(&c.committed, 1);
@@ -330,18 +389,12 @@ HD static void ph_D(const Dev &d, uint32_t gt, uint32_t nt)
   }
 }
 
-/* E: winners of the marks apply to the R-map; select the evaluation set among [P2, wend2). */
+/* E: select the evaluation set among [P2, wend2). */
 HD static void ph_E(const Dev &d, uint32_t gt, uint32_t nt)
 {
   Ctl &c = *d.ctl; const uint32_t P0 = c.P, wend = wend_of(d, P0, c.E), Pp = d.P; const int type = c.pass ? 1 : 0;
   uint32_t fb = ld32(&c.firstbad); if (fb > wend) fb = wend;
   const uint32_t P2 = fb, wend2 = wend_of(d, P2, c.E);
-  for (uint32_t it = gt; it < (P2 - P0) * Pp; it += nt) {
-    uint32_t q = it / Pp, m = it % Pp, k = P0 + q, r = k & d.wm;
-    if (m >= d.nm[r]) continue;
-    int32_t cc = d.marks[(size_t)r * Pp + m]; size_t ci = (size_t)uy(cc) * d.W + ux(cc);
-    if (ld32(&d.scratch[ci]) == k + 1) { d.rprob[ci] = k; d.scratch[ci] = 0; }
-  }
   for (uint32_t k = P2 + gt; k < wend2; k += nt) {
     const uint32_t r = k & d.wm; uint32_t kd = 255;
     if (k < wend && d.evald[r]) {
@@ -354,7 +407,7 @@ HD static void ph_E(const Dev &d, uint32_t gt, uint32_t nt)
         if (j >= 0 && (uint32_t)j >= P2 && (uint32_t)j < k) { if (d.evald[(uint32_t)j & d.wm]) evd++; else ready = false; }
       }
       if (ready) kd = 0;
-      else if (NOPRED_OFF && evd != d.pdeps[r]) { d.pdeps[r] = (uint8_t)evd; d.predlist[a_add32(&c.npred, 1)] = k; continue; }
+      else if (NOPRED_OFF && evd != (k >= wend ? 255u : (uint32_t)d.pdeps[r])) { d.pdeps[r] = (uint8_t)evd; d.predlist[a_add32(&c.npred, 1)] = k; continue; }
       else continue;
     }
     if (kd != 255) {
@@ -388,7 +441,7 @@ HD static void h_s2(const Dev &d, uint32_t k, uint32_t lane)
       bool dup = false; for (uint32_t e2 = 0; e2 < e; e2++) if (d.cand[b + e2] == cp) { dup = true; break; }
       if (!dup) {
         size_t ci = (size_t)uy(cp) * W + ux(cp);
-        if (d.rprob[ci] == k && d.fmW[ci] >= k) sk = 1;
+        if ((uint32_t)d.rprob[ci] == k + 1 && d.fmW[ci] >= k) sk = 1;
         else {
 #if H_ALLPAIRS
           sc = 0;
@@ -421,6 +474,10 @@ HD static void h_red(const Dev &d, uint32_t k)
   uint32_t best = INF32; int win = -1, z = -1, nm = 0; uint64_t sb = 0;
   for (uint32_t e = 0; e < cnt; e++) {
     uint32_t sc = d.cscore[b + e];
+#ifdef TEST_CHECK_HEUR
+    if (sc != INF32) { uint32_t t = hscore(d, r, cnt, ux(d.cand[b + e]), uy(d.cand[b + e]));
+      if (t != sc) { a_add64(&d.ctl->stale[2], 1); if (*(volatile const uint32_t *)&d.cscore[b + e] == t) a_add64(&d.ctl->stale[3], 1); } }
+#endif
     if (sc != INF32) { if (sc < best) { best = sc; win = (int)e; } if (sc == 0 && z < 0) z = (int)e; }
   }
   const uint32_t es = z >= 0 ? (uint32_t)z : cnt - 1;
@@ -431,6 +488,11 @@ HD static void h_red(const Dev &d, uint32_t k)
   d.hbest[r] = best; d.hpt[r] = win >= 0 ? d.cand[b + win] : -1; d.perf[r] = z >= 0; d.nm[r] = (uint8_t)nm; d.estop[r] = (uint8_t)es; d.skip[r] = sb;
   d.evald[r] = 1;
   if (z >= 0) a_add64(&d.ctl->perfectEv, 1);
+}
+HD static void enlist(const Dev &d, uint32_t k)   /* non-perfect targets get a random phase: queue them */
+{
+  const uint32_t r = k & d.wm; if (d.perf[r]) return;
+  uint32_t pos = a_add32(&d.ctl->nr, 1); d.rlist[pos] = k; d.rpos[r] = pos;
 }
 HD static void h_pred(const Dev &d, uint32_t k)
 {
@@ -444,13 +506,13 @@ __device__ static void ph_F(const Dev &d, uint32_t lane, uint32_t gw, uint32_t n
   Ctl &c = *d.ctl; const uint32_t ns = ld32(&c.nset);
   for (uint32_t q = gw; q < ns; q += nw) {
     const uint32_t k = d.setlist[q];
-    if (d.kindb[k & d.wm] == 3) continue;
+    if (d.kindb[k & d.wm] == 3) { if (lane == 0) enlist(d, k); continue; }
     h_s1(d, k, lane); SYNCW();
     h_s2(d, k, lane); SYNCW();
 #if H_ALLPAIRS
     h_s2b(d, k, lane); SYNCW();
 #endif
-    if (lane == 0) h_red(d, k);
+    if (lane == 0) { h_red(d, k); enlist(d, k); }
     SYNCW();
   }
   const uint32_t np = ld32(&c.npred);
@@ -471,13 +533,13 @@ static void ph_F_emu(const Dev &d)
   const uint32_t ns = d.ctl->nset;
   for (uint32_t q = 0; q < ns; q++) {
     const uint32_t k = d.setlist[q];
-    if (d.kindb[k & d.wm] == 3) continue;
+    if (d.kindb[k & d.wm] == 3) { enlist(d, k); continue; }
     for (uint32_t l = 0; l < 32; l++) h_s1(d, k, l);
     for (uint32_t l = 0; l < 32; l++) h_s2(d, k, l);
 #if H_ALLPAIRS
     for (uint32_t l = 0; l < 32; l++) h_s2b(d, k, l);
 #endif
-    h_red(d, k);
+    h_red(d, k); enlist(d, k);
   }
   for (uint32_t q = 0; q < d.ctl->npred; q++) {
     const uint32_t k = d.predlist[q];
@@ -495,12 +557,15 @@ static void ph_F_emu(const Dev &d)
    most discriminating first). */
 HD static void ph_G(const Dev &d, uint32_t gt, uint32_t nt)
 {
-  Ctl &c = *d.ctl; const uint32_t Pp = d.P, ns = ld32(&c.nset); const int type = c.pass ? 1 : 0;
-  for (uint32_t it = gt; it < ns * Pp; it += nt) {
-    uint32_t q = it / Pp, e = it % Pp, k = d.setlist[q], r = k & d.wm;
-    if (d.perf[r]) continue;
+  Ctl &c = *d.ctl; const uint32_t Pp = d.P, nr = ld32(&c.nr), PR = d.kb ? (uint32_t)d.probes : 0u, P2 = c.P2; const int type = c.pass ? 1 : 0;
+  for (uint64_t it = gt; it < (uint64_t)nr * (Pp + PR); it += nt) {
+    uint32_t q = (uint32_t)(it / (Pp + PR)), e = (uint32_t)(it % (Pp + PR)), k = d.rlist[q], r = k & d.wm;
     const uint32_t cnt = d.nc[type][k]; const size_t b = (size_t)r * Pp;
-    if (e == 0) { d.skey[r] = (uint64_t)d.hbest[r] << 32; d.rnb[r] = (uint8_t)(cnt - 1); uint32_t pos = a_add32(&c.nr, 1); d.rlist[pos] = k; d.rpos[r] = pos; }
+    if (e >= Pp) { uint32_t j = e - Pp; d.idxb[(size_t)q * NPR + j] = d.stream[(d.offG[k - P2] + j) & d.smask]; continue; }
+    if (e == 0) {
+      d.skey[r] = (uint64_t)d.hbest[r] << 32; d.rnb[r] = (uint8_t)(cnt - 1);
+      if (d.kb) { TInfo &in = d.tinfo[q]; uint32_t hb = d.hbest[r]; if (hb > INIT_CAP) hb = INIT_CAP; in.init_key = hb << JB; in.nb = (int)(cnt - 1); d.outk[q] = KEY_NONE; }
+    }
     if (e >= 1 && e < cnt) {
       uint32_t rank = e - 1;
 #if PROBE_ORDER
@@ -510,7 +575,8 @@ HD static void ph_G(const Dev &d, uint32_t gt, uint32_t nt)
         if (j != e && (wj > wi || (wj == wi && j < e))) rank++;
       }
 #endif
-      d.rpix[b + rank] = d.pix[b + e]; d.roff[b + rank] = d.soff[b + e];
+      int32_t o = d.soff[b + e]; d.rpix[b + rank] = d.pix[b + e]; d.roff[b + rank] = o;
+      if (d.kb) { TInfo &in = d.tinfo[q]; in.ox[rank] = (int16_t)(o & 0xffff); in.oy[rank] = (int16_t)((uint32_t)o >> 16); in.col[rank] = d.pix[b + e]; }
     }
   }
 }
@@ -530,18 +596,6 @@ HD static void ph_H(const Dev &d, uint32_t lane, uint32_t nl)
   }
 }
 
-/* H0 (queued driver, probe kernel): TInfo, probe indices and result key of every probed target */
-HD static void ph_H0(const Dev &d, uint32_t gt, uint32_t nt)
-{
-  Ctl &c = *d.ctl; const uint32_t Pr = d.probes, nr = ld32(&c.nr), P2 = c.P2, Pp = d.P;
-  for (uint32_t it = gt; it < nr * (Pr + 16); it += nt) {
-    uint32_t q = it / (Pr + 16), m = it % (Pr + 16), k = d.rlist[q], r = k & d.wm;
-    if (m < Pr) { d.idxb[(size_t)q * NPR + m] = d.stream[(d.offG[k - P2] + m) & d.smask]; continue; }
-    uint32_t e = m - Pr; const uint32_t nb = d.rnb[r]; TInfo &in = d.tinfo[q];
-    if (e == 0) { uint32_t hb = d.hbest[r]; if (hb > INIT_CAP) hb = INIT_CAP; in.init_key = hb << JB; in.nb = (int)nb; d.outk[q] = KEY_NONE; }
-    if (e < nb) { int32_t o = d.roff[(size_t)r * Pp + e]; in.ox[e] = (int16_t)(o & 0xffff); in.oy[e] = (int16_t)((uint32_t)o >> 16); in.col[e] = d.rpix[(size_t)r * Pp + e]; }
-  }
-}
 #ifndef USE_CUDA
 struct HBd { uint32_t b; uint32_t get() const { return b; } void upd(uint32_t k) { if (k < b) b = k; } };
 struct HFe { const uint32_t *pix; int W, H; uint32_t operator()(int x, int y) const { return ((unsigned)x < (unsigned)W && (unsigned)y < (unsigned)H) ? pix[(size_t)y * W + x] : 0u; } };
@@ -566,6 +620,14 @@ HD static void ph_I(const Dev &d, uint32_t gt, uint32_t nt)
   Ctl &c = *d.ctl; const uint32_t ns = ld32(&c.nset), P2 = c.P2, nt_ = ld32(&c.ntouched);
   for (uint32_t q = gt; q < ns; q += nt) {
     uint32_t k = d.setlist[q], r = k & d.wm; int32_t win; uint32_t sc, draws; bool any;
+#ifdef TEST_CHECK_LATE   /* test only: re-derive the heuristic result in a later kernel, leaving kernel F untouched */
+    { const uint32_t cnt = d.nc[c.pass ? 1 : 0][k]; const size_t b = (size_t)r * d.P; uint32_t tb = INF32, mb = INF32; bool wrongmem = false;
+      for (uint32_t e = 0; e < cnt; e++) { uint32_t m = d.cscore[b + e]; if (m == INF32) continue;
+        uint32_t t = hscore(d, r, cnt, ux(d.cand[b + e]), uy(d.cand[b + e])); if (t != m) wrongmem = true; if (t < tb) tb = t; if (m < mb) mb = m; }
+      if (tb != d.hbest[r]) a_add64(&c.stale[2], 1);
+      if (tb != d.hbest[r] && mb == tb) a_add64(&c.stale[3], 1);
+      if (wrongmem) a_add64(&c.stale[0], 1); }
+#endif
     if (d.perf[r]) { win = d.hpt[r]; sc = 0; draws = 0; any = true; d.offused[r] = -1; }
     else {
       uint64_t key = ld64(&d.skey[r]); uint32_t idx = (uint32_t)key; sc = (uint32_t)(key >> 32);
@@ -588,6 +650,14 @@ HD static void ph_I(const Dev &d, uint32_t gt, uint32_t nt)
 HD static void ph_Z(const Dev &d)
 {
   Ctl &c = *d.ctl;
+#ifdef TEST_BASE
+  { uint64_t pl = c.oP2, vo = ld64(&c.oP2), dr = ld64(&c.draws);
+    if ((pl != dr || vo != dr) && !c.bad[0]) { c.bad[0] = 1; c.bad[1] = c.rounds; c.bad[2] = pl; c.bad[3] = vo; c.bad[4] = dr; c.bad[5] = ld64(&c.oP);
+      c.bad[6] = ld64(&d.offB[ld32(&c.P2) - ld32(&c.P)]); c.bad[7] = ld64(&c.gend); c.bad[8] = ld32(&c.P2) - ld32(&c.P); c.bad[9] = ld64(&d.offB[0]); } }
+#endif
+  /* the window base feeds both the offsets used and the offsets they are checked against, so check it on its own: it must equal
+     the number of draws committed so far */
+  if (c.oP2 != ld64(&c.draws)) { c.status = ST_BROKEN; return; }
   c.rounds++; c.P = c.P2; c.oP = c.oP2;
   c.nset = 0; c.npred = 0; c.nr = 0; c.ntouched = 0; c.firstbad = INF32; c.cpold = 0;
   if (c.P >= c.E) {
@@ -666,8 +736,7 @@ __global__ void k_coop(Dev d)
     if (blockIdx.x == 0) ph_scan(d, 0, tid, BS, sh); else ph_A(d, lane - BS, nl - BS);
     g.sync();
     ph_C(d, wl, gw, nw);               g.sync();
-    ph_D(d, lane, nl);                 g.sync();
-    ph_E(d, lane, nl);                 g.sync();
+    ph_D(d, lane, nl); ph_E(d, lane, nl);   g.sync();
     ph_F(d, wl, gw, nw);               g.sync();
     if (blockIdx.x == 0) ph_scan(d, 1, tid, BS, sh); else ph_G(d, lane - BS, nl - BS);
     g.sync();
@@ -690,7 +759,6 @@ __global__ void q_E(Dev d) { LIVE(); ph_E(d, GT, NT); }
 __global__ void q_F(Dev d) { LIVE(); ph_F(d, threadIdx.x & 31, GT >> 5, NT >> 5); }
 __global__ void q_G(Dev d) { LIVE(); ph_G(d, GT, NT); }
 __global__ void q_H(Dev d) { LIVE(); ph_H(d, GT, NT); }
-__global__ void q_H0(Dev d) { LIVE(); ph_H0(d, GT, NT); }
 /* the probe kernel k1 (K1, block-shared bound, gmem metric) with a device-side batch size: blocks of targets >= nr return at once */
 __global__ void __launch_bounds__(64) k1_dyn(KA a, FeLin f, MetGmem::G mg, Ctl *ctl)
 {
@@ -710,6 +778,27 @@ __global__ void __launch_bounds__(64) k1_dyn(KA a, FeLin f, MetGmem::G mg, Ctl *
 }
 __global__ void q_I(Dev d) { LIVE(); ph_I(d, GT, NT); }
 __global__ void q_Z(Dev d) { LIVE(); if (GT == 0) ph_Z(d); }
+/* merged kernels: block 0 scans while the other blocks do the grid-wide part; the last block of I runs Z */
+__global__ void q_AB(Dev d) { __shared__ uint64_t sh[BS]; LIVE(); if (blockIdx.x == 0) ph_scan(d, 0, threadIdx.x, BS, sh); else ph_A(d, GT - BS, NT - BS); }
+__global__ void q_DE(Dev d) { LIVE(); ph_D(d, GT, NT); ph_E(d, GT, NT); }
+__global__ void q_D2(Dev d) { LIVE(); ph_D(d, GT, NT); }
+__global__ void q_E2(Dev d) { LIVE(); ph_E(d, GT, NT); }
+__global__ void q_FS(Dev d)   /* F; the last block to finish scans the offsets */
+{
+  __shared__ uint32_t last; __shared__ uint64_t sh[BS]; LIVE(); ph_F(d, threadIdx.x & 31, GT >> 5, NT >> 5);
+  __threadfence(); __syncthreads();
+  if (threadIdx.x == 0) last = (atomicAdd(&d.ctl->pad1, 1u) == gridDim.x - 1);
+  __syncthreads();
+  if (last) { __threadfence(); if (threadIdx.x == 0) d.ctl->pad1 = 0; __syncthreads(); ph_scan(d, 1, threadIdx.x, BS, sh); }
+}
+__global__ void q_IZ(Dev d)
+{
+  __shared__ uint32_t last; LIVE(); ph_I(d, GT, NT);
+  __threadfence(); __syncthreads();
+  if (threadIdx.x == 0) last = (atomicAdd(&d.ctl->blkdone, 1u) == gridDim.x - 1);
+  __syncthreads();
+  if (last && threadIdx.x == 0) { __threadfence(); d.ctl->blkdone = 0; ph_Z(d); }
+}
 #endif
 
 /* ---------------- host driver ---------------- */
@@ -760,23 +849,29 @@ int main(int argc, char **argv)
   size_t pixels = (size_t)W * H;
   uint8_t *rgb = (uint8_t *)malloc(pixels * 3), *tm = (uint8_t *)malloc(pixels), *cm = (uint8_t *)malloc(pixels);
   if (!read_exact(argv[3], rgb, pixels * 3) || !read_exact(argv[4], tm, pixels) || !read_exact(argv[5], cm, pixels)) return 2;
-  if (patch > 64 || patch < 1) { fprintf(stderr, "engine3: patch must be 1..64\n"); return 2; }
+  if (patch > 64 || patch < 1) { fprintf(stderr, "engine4: patch must be 1..64\n"); return 2; }
+  size_t tcount_est = 0; for (size_t i = 0; i < pixels; i++) tcount_est += tm[i] == 255;
   int Wn = getenv("ENGINE_WINDOW") ? atoi(getenv("ENGINE_WINDOW")) : 1024;
-  { int w = 16; while (w < Wn && w < 4096) w <<= 1; Wn = w; }
-  uint64_t ring = getenv("ENGINE_CHUNK") ? strtoull(getenv("ENGINE_CHUNK"), 0, 10) : (4ull << 20);   /* ring entries (4 B each) */
+  if (!getenv("ENGINE_WINDOW")) { double nt_ = 2.5 * sqrt((double)tcount_est); int e_ = (int)floor(log2(nt_) + 0.3); Wn = 1 << (e_ < 6 ? 6 : e_ > 13 ? 13 : e_); }
+  { int w = 16; while (w < Wn && w < 8192) w <<= 1; Wn = w; }
+  uint64_t ring = getenv("ENGINE_CHUNK") ? strtoull(getenv("ENGINE_CHUNK"), 0, 10) : (32ull << 20);   /* ring entries (4 B each) */
   const char *drv = getenv("ENGINE_DRIVER");
-  bool queued = drv && !strcmp(drv, "queue");   /* emulation: selects the probe-kernel data path */
+  bool queued = !(drv && !strcmp(drv, "coop"));   /* queued graph launches are the default and the verified driver */   /* emulation: selects the probe-kernel data path */
 
 
   double t_init = 0;
+  const double Tw0 = now();   /* wall clock for `seconds`: host prep and CUDA context creation overlap */
 #ifdef USE_CUDA
-  { double a = now(); CK(cudaFree(0)); t_init = now() - a; }   /* context creation, counted in seconds */
+  std::thread cth([&]() { double a = now(); cudaFree(0); t_init = now() - a; });
 #endif
   double T0 = now();
   PrepOut o;
   int err = prep_run(W, H, rgb, tm, cm, patch, probes, 256, &o);
   if (err) { fprintf(stderr, "prep error %d\n", err); return 1; }
   double T1 = now();
+#ifdef USE_CUDA
+  cth.join();
+#endif
 
   { uint64_t ub = 0; for (int i = 0; i < o.npass; i++) ub += (uint64_t)o.passN[i] * probes;
     uint64_t need = 4ull * (Wn + 2) * probes;
@@ -794,8 +889,8 @@ int main(int argc, char **argv)
   d.stream = dalloc<uint32_t>(ring, false);
   { std::vector<int32_t> m1(o.N, -1); d.sv = dup(m1.data(), o.N); d.old = dup(m1.data(), o.N);
     std::vector<uint16_t> l5(o.N, (uint16_t)probes); d.lastDraws = dup(l5.data(), o.N);
-    std::vector<uint32_t> f1(pixels, 0xffffffffu); d.rprob = dup(f1.data(), pixels); d.fmW = dup(f1.data(), pixels); }
-  d.scratch = dalloc<uint32_t>(pixels); d.touched = dalloc<uint32_t>((size_t)Wn * patch);
+    std::vector<uint32_t> f1(pixels, 0xffffffffu); d.fmW = dup(f1.data(), pixels); d.rprob = dalloc<uint64_t>(pixels); }
+  d.touched = dalloc<uint32_t>((size_t)Wn * patch);
   size_t ns = (size_t)Wn * patch;
   d.srcp = dalloc<int32_t>(ns); d.soff = dalloc<int32_t>(ns); d.cand = dalloc<int32_t>(ns); d.marks = dalloc<int32_t>(ns); d.roff = dalloc<int32_t>(ns);
   d.pix = dalloc<uint32_t>(ns); d.rpix = dalloc<uint32_t>(ns); d.cscore = dalloc<uint32_t>(ns); d.cskip = dalloc<uint8_t>(ns);
@@ -817,6 +912,10 @@ int main(int argc, char **argv)
   d.metric256 = dup(o.metric + 256, 256);
   d.kb = (queued && patch <= 16 && probes <= NPR && !(getenv("ENGINE_PROBE") && !strcmp(getenv("ENGINE_PROBE"), "generic"))) ? 1 : 0;
   d.ctl = dalloc<Ctl>(1);
+#ifdef TEST_LOG
+  uint64_t lt = 0; for (int i = 0; i < o.npass; i++) { d.lbase[i] = lt; lt += (uint64_t)o.passN[i]; }
+  d.clog = dalloc<uint32_t>(4 * lt);
+#endif
   Ctl hc; memset(&hc, 0, sizeof hc);
   hc.status = ST_RUN; hc.pass = 0; hc.P = 0; hc.E = (uint32_t)o.passN[0]; hc.firstbad = INF32;
 #ifdef USE_CUDA
@@ -840,7 +939,8 @@ int main(int argc, char **argv)
   int launches = 0;
   bool use_gpu_rng = false;
 #ifdef USE_CUDA
-  mts_stream *ms = nullptr;
+  mts_stream *ms = nullptr; cudaStream_t gstream = 0;
+  CK(cudaStreamCreateWithFlags(&gstream, cudaStreamNonBlocking));
   { const char *e = getenv("ENGINE_RNG"); use_gpu_rng = !(e && !strcmp(e, "host")); }
   if (use_gpu_rng) {
     double a0 = now();
@@ -853,14 +953,14 @@ int main(int argc, char **argv)
                   for (int q = 0; q <= 128; q++) ok = ok && fread(&J->g[q], sizeof(mts_poly), 1, jf) == 1; }
         fclose(jf); }
       if (!ok) { fprintf(stderr, "jump table %s missing: computing it (about 2 s)\n", pth); ok = mts_jump_init(J, 1u << 17, 128); } }
-    if (ok) ms = new mts_stream_ctl(mt, mti, o.ncorp, 1u << 17, 128, 4ull << 17, J, 0);
+    if (ok) ms = new mts_stream_ctl(mt, mti, o.ncorp, 1u << 17, 128, 4ull << 17, J, gstream);
     if (!ms) { fprintf(stderr, "gpu rng unavailable, using host rng\n"); use_gpu_rng = false; }
     else if (getenv("ENGINE_RNG_CHECK")) {   /* first 4M accepted values against GLib on a copy of the generator */
       uint64_t n = 4u << 20; uint32_t *dd; CK(cudaMalloc(&dd, n * 4)); std::vector<uint32_t> hh(n), rr(n);
       mts_produce(ms, 0, n, dd); CK(cudaMemcpy(hh.data(), dd, n * 4, cudaMemcpyDeviceToHost)); rng_peek(&o, rr.data(), n);
       size_t bad = 0; for (uint64_t q = 0; q < n; q++) bad += hh[q] != rr[q];
       fprintf(stderr, "rng check: %llu draws, %zu mismatches vs GLib\n", (unsigned long long)n, bad); cudaFree(dd);
-      { mts_jump *J2 = new mts_jump(*J); delete ms; ms = new mts_stream_ctl(mt, mti, o.ncorp, 1u << 17, 128, 4ull << 17, J2, 0); } }
+      { mts_jump *J2 = new mts_jump(*J); delete ms; ms = new mts_stream_ctl(mt, mti, o.ncorp, 1u << 17, 128, 4ull << 17, J2, gstream); } }
     t_rng_init = now() - a0;
   }
 #endif
@@ -887,25 +987,66 @@ int main(int argc, char **argv)
 #ifdef USE_CUDA
   cudaGraph_t graph; cudaGraphExec_t gexec; cudaStream_t strm;
   int batch = getenv("ENGINE_BATCH") ? atoi(getenv("ENGINE_BATCH")) : 32;
-  if (queued) {
-    CK(cudaStreamCreate(&strm));
-    CK(cudaStreamBeginCapture(strm, cudaStreamCaptureModeGlobal));
-    q_A<<<grid, BS, 0, strm>>>(d); q_scan<<<1, BS, 0, strm>>>(d, 0); q_C<<<grid, BS, 0, strm>>>(d); q_D<<<grid, BS, 0, strm>>>(d);
-    q_E<<<grid, BS, 0, strm>>>(d); q_F<<<grid, BS, 0, strm>>>(d); q_scan<<<1, BS, 0, strm>>>(d, 1); q_G<<<grid, BS, 0, strm>>>(d);
+  const bool ptime = getenv("ENGINE_PHASETIME") != nullptr;
+  const char *pname[] = {"A+scanB", "C", "D+E", "F+scanG", "G(+idx,tinfo)", "K1 probes", "I+Z"};
+  std::vector<cudaEvent_t> pev; double pacc[16] = {0}; long long prounds = 0;
+  auto enqueue_round = [&](cudaStream_t st, bool timed) {
+    int ph = 0;
+    auto mark = [&]() { if (timed) CK(cudaEventRecord(pev[ph], st)); ph++; };
+    if (timed) CK(cudaEventRecord(pev[0], st)); ph = 1;
+    q_AB<<<grid, BS, 0, st>>>(d); mark();
+    q_C<<<grid, BS, 0, st>>>(d); mark(); 
+#ifdef SPLIT_DE
+      q_D2<<<grid, BS, 0, st>>>(d); mark(); q_E2<<<grid, BS, 0, st>>>(d); mark();
+#else
+      q_DE<<<grid, BS, 0, st>>>(d); mark();
+#endif
+
+    q_FS<<<grid, BS, 0, st>>>(d); mark(); q_G<<<grid, BS, 0, st>>>(d); mark();
     if (d.kb) { KA ka{d.tinfo, d.idxb, (const u32 *)d.cpts, d.outk, probes, 8, 0}; FeLin fe{d.cpix, W, H}; MetGmem::G mg{d.metric256};
-      q_H0<<<grid, BS, 0, strm>>>(d);   /* result keys are reset in H0 */
-      k1_dyn<<<dim3(8, 256), 64, SM_MET, strm>>>(ka, fe, mg, d.ctl); } else q_H<<<grid, BS, 0, strm>>>(d); q_I<<<grid, BS, 0, strm>>>(d); q_Z<<<1, 32, 0, strm>>>(d);
-    CK(cudaStreamEndCapture(strm, &graph)); CK(cudaGraphInstantiate(&gexec, graph, 0));
+      k1_dyn<<<dim3(8, 256), 64, SM_MET, st>>>(ka, fe, mg, d.ctl); mark(); }
+    else { q_H<<<grid, BS, 0, st>>>(d); mark(); }
+    q_IZ<<<grid, BS, 0, st>>>(d); mark();
+  };
+  if (queued) {
+    CK(cudaStreamCreateWithFlags(&strm, cudaStreamNonBlocking));
+    if (ptime) { pev.resize(16); for (auto &e : pev) CK(cudaEventCreate(&e)); batch = 1; }
+    else { CK(cudaStreamBeginCapture(strm, cudaStreamCaptureModeGlobal)); enqueue_round(strm, false);
+           CK(cudaStreamEndCapture(strm, &graph)); CK(cudaGraphInstantiate(&gexec, graph, 0)); }
   }
+#endif
+  /* queued driver + GPU generator: a host thread keeps the ring filled ahead of the rounds on its own stream */
+  std::atomic<uint64_t> gen_pub(0); std::atomic<bool> pstop(false); std::thread prod;
+  const bool async_rng = queued && use_gpu_rng && !getenv("ENGINE_RNG_SYNC");
+  const uint64_t need_ahead = 2ull * (Wn + 2) * probes;
+#ifdef USE_CUDA
+  if (async_rng) prod = std::thread([&]() {
+    uint64_t ge = 0; const uint64_t chunk = 2ull << 20;
+    while (!pstop.load()) {
+      uint64_t oP = 0; CK(cudaMemcpyAsync(&oP, &d.ctl->oP, 8, cudaMemcpyDeviceToHost, gstream)); CK(cudaStreamSynchronize(gstream));
+      uint64_t target = oP + ring;
+      if (ge + ring / 4 > target) { std::this_thread::sleep_for(std::chrono::microseconds(30)); continue; }
+      uint64_t pos = ge & rmask, k1 = ge + (ring - pos); if (k1 > target) k1 = target; if (k1 > ge + chunk) k1 = ge + chunk;
+      mts_produce(ms, ge, k1, d.stream + pos);
+      ge = k1; CK(cudaMemcpyAsync(&d.ctl->gend, &ge, 8, cudaMemcpyHostToDevice, gstream)); CK(cudaStreamSynchronize(gstream)); gen_pub.store(ge);
+    }
+  });
 #endif
   while (true) {
     Ctl cur;
     d2h(&cur, d.ctl, 1);
     double a = now();
-    fill(cur.oP + ring);
+    if (async_rng) { while (gen_pub.load() < cur.oP + need_ahead) std::this_thread::sleep_for(std::chrono::microseconds(20)); gen_end = gen_pub.load(); }
+    else fill(cur.oP + ring);
     double b = now(); t_rng += b - a;
     cur.gend = gen_end; cur.status = ST_RUN;
 #ifdef USE_CUDA
+#ifndef TEST_UNORDERED_UPLOAD
+    /* must be ordered before the graph launches: strm is non-blocking, so a plain cudaMemcpy (default stream, may return before the
+       data lands) lets the first kernels still read the old status and skip their part of a round that the later ones execute */
+    if (queued) { CK(cudaMemcpyAsync(d.ctl, &cur, sizeof cur, cudaMemcpyHostToDevice, strm)); CK(cudaStreamSynchronize(strm)); }
+    else
+#endif
     CK(cudaMemcpy(d.ctl, &cur, sizeof cur, cudaMemcpyHostToDevice));
 #else
     memcpy(d.ctl, &cur, sizeof cur);
@@ -914,8 +1055,12 @@ int main(int argc, char **argv)
 #ifdef USE_CUDA
     if (queued) {
       while (true) {
+        if (ptime) {   /* one round at a time, events between kernels (per-phase cost; includes launch gaps) */
+          enqueue_round(strm, true); CK(cudaStreamSynchronize(strm));
+          Ctl s0; d2h(&s0, d.ctl, 1); if (s0.status == ST_RUN || s0.status == ST_NEED_CHUNK) { prounds++; for (int p = 0; p < 7; p++) { float ms; CK(cudaEventElapsedTime(&ms, pev[p], pev[p + 1])); pacc[p] += ms; } }
+        } else {
         for (int i = 0; i < batch; i++) CK(cudaGraphLaunch(gexec, strm));
-        CK(cudaStreamSynchronize(strm));
+        CK(cudaStreamSynchronize(strm)); }
         Ctl s; d2h(&s, d.ctl, 1); if (s.status != ST_RUN) break;
       }
     } else {
@@ -936,7 +1081,7 @@ int main(int argc, char **argv)
         }
         ph_D(d, 0, 1); ph_E(d, 0, 1); ph_F_emu(d);
         ph_scan(d, 1, 0, 1, shv.data()); ph_G(d, 0, 1);
-        if (d.kb) { ph_H0(d, 0, 1); ph_Hb_emu(d); } else ph_H(d, 0, 1);
+        if (d.kb) ph_Hb_emu(d); else ph_H(d, 0, 1);
         if (getenv("ENGINE_VERIFY")) { static int nb_ = 0; const Ctl &cc = *d.ctl;
           for (uint32_t q = 0; q < cc.nr; q++) { uint32_t k = d.rlist[q], r = k & d.wm; uint32_t mn = d.hbest[r]; int mj = -1; uint64_t off = d.offG[k - cc.P2];
             for (int t = 0; t < d.probes; t++) { int32_t cp = d.cpts[d.stream[(off + t) & d.smask]]; uint32_t sm; if (evalr(d, r, ux(cp), uy(cp), 1ull << 40, &sm) && sm < mn) { mn = sm; mj = t; } }
@@ -955,15 +1100,48 @@ int main(int argc, char **argv)
     launches++;
     t_kern += now() - c;
     d2h(&cur, d.ctl, 1);
+    if (cur.status == ST_BROKEN) {
+      fprintf(stderr, "engine4: internal error, stream base %llu != committed draws %llu in round %llu; no output written\n",
+              (unsigned long long)cur.oP2, (unsigned long long)cur.draws, (unsigned long long)cur.rounds);
+#ifdef USE_CUDA
+      pstop.store(true); if (prod.joinable()) prod.join();
+#endif
+      return 5;
+    }
     if (cur.status == ST_DONE) { hc = cur; break; }
   }
+#ifdef USE_CUDA
+  pstop.store(true); if (prod.joinable()) prod.join();
+  if (ptime) { double tot = 0; for (int p = 0; p < 7; p++) tot += pacc[p];
+    fprintf(stderr, "PHASETIME rounds=%lld total/round=%.1f us (events between kernels, includes launch gaps; the first node includes the previous round's tail)\n", prounds, 1000.0 * tot / (prounds ? prounds : 1));
+    for (int p = 0; p < 7; p++) fprintf(stderr, "PHASETIME  %-10s %7.1f us\n", pname[p], 1000.0 * pacc[p] / (prounds ? prounds : 1)); }
+#endif
+#ifdef TEST_BASE
+  { Ctl z; d2h(&z, d.ctl, 1); int64_t D = (int64_t)z.bad[4];
+    if (z.bad[0]) fprintf(stderr, "BASE broke in round %llu, relative to the true base %lld: oP2 cached %lld, oP2 uncached %lld, oP %lld, offB[P2-P] %lld, offB[0] %lld, gend %lld; targets committed %llu\n",
+      (unsigned long long)z.bad[1], (long long)D, (long long)z.bad[2] - D, (long long)z.bad[3] - D, (long long)z.bad[5] - D, (long long)z.bad[6] - D, (long long)z.bad[9] - D, (long long)z.bad[7] - D, (unsigned long long)z.bad[8]);
+    else fprintf(stderr, "BASE held in all rounds\n"); }
+#endif
+#ifdef TEST_LOG
+  if (getenv("ENGINE_LOG")) { std::vector<uint32_t> h(4 * lt); d2h(h.data(), d.clog, 4 * lt); FILE *f = fopen(getenv("ENGINE_LOG"), "wb"); fwrite(h.data(), 4, 4 * lt, f); fclose(f);
+    for (int i = 0; i < o.npass; i++) fprintf(stderr, "LOG pass %d base %llu n %d\n", i, (unsigned long long)d.lbase[i], o.passN[i]); }
+#endif
+#ifdef TEST_CHECK_LATE
+  { Ctl zc; d2h(&zc, d.ctl, 1); fprintf(stderr, "LATE heur-wrong=%llu heur-stale=%llu score-mem-wrong=%llu\n", (unsigned long long)zc.stale[2], (unsigned long long)zc.stale[3], (unsigned long long)zc.stale[0]); }
+#endif
+#ifdef TEST_CHECK_HEUR
+  { Ctl zc; d2h(&zc, d.ctl, 1); fprintf(stderr, "HEUR heur-wrong=%llu heur-stale=%llu\n", (unsigned long long)zc.stale[2], (unsigned long long)zc.stale[3]); }
+#endif
+#ifdef TEST_COUNT_STALE
+  { Ctl zc; d2h(&zc, d.ctl, 1); fprintf(stderr, "STALE offB-scan=%llu offG-scan=%llu\n", (unsigned long long)zc.stale[0], (unsigned long long)zc.stale[1]); }
+#endif
   double tD0 = now();
   std::vector<int32_t> svh(o.N); d2h(svh.data(), d.sv, (size_t)o.N);
   uint32_t *ot = (uint32_t *)malloc(4 * pixels);
   memcpy(ot, o.timg, 4 * pixels);
   for (int i = 0; i < o.N; i++) if (svh[i] >= 0) ot[(size_t)uy(o.tpos[i]) * W + ux(o.tpos[i])] = o.cpix[(size_t)uy(svh[i]) * W + ux(svh[i])] & 0xffffffu;
   double tD1 = now();
-  double seconds = t_init + (T1 - T0) + (tU1 - tU0) + t_rng + t_rng_init + t_up + t_kern + (tD1 - tD0);
+  double seconds = tD1 - Tw0;
 
   FILE *f = fopen(argv[6], "wb");
   if (!f) { perror(argv[6]); return 2; }

@@ -47,49 +47,37 @@ static double now(void)
 #define uy_(p) ((int)((uint32_t)(p) >> 16))
 #define PACK(x, y) ((int32_t)(((uint32_t)(x)) | ((uint32_t)(y) << 16)))
 
-/* Sequential simulation of hasValue to build neighbour position lists and conflict-free rounds.
-   type 0: pass 1 (hasValue grows as targets are processed). type 1: later passes (everything has value). */
+/* Neighbour lists: for target t the nearest sorted offsets that have a value when t is processed (context, or a target earlier in
+   the order; in later passes everything).  Independent per target, so parallel (OpenMP).  type 0: pass 1; type 1: later passes. */
 static int plan_type(PrepOut *o, int type, const guint8 *hv0, PointVector so, const int32_t *tpos, int so_complete, const int32_t *pos2t)
 {
   int exhausted = 0;
   const int W = o->W, H = o->H, P = o->patch, N = o->N;
-  guint8 *hv = malloc((size_t)W * H);
-  int32_t *stamp = malloc(sizeof(int32_t) * (size_t)W * H);
-  for (size_t i = 0; i < (size_t)W * H; i++) { hv[i] = type ? 1 : hv0[i]; stamp[i] = -1; }
   o->nb[type] = malloc(sizeof(int32_t) * (size_t)N * P);
   o->nj[type] = malloc(sizeof(int32_t) * (size_t)N * P);
   o->nc[type] = malloc((size_t)N);
-  o->rend[type] = malloc(sizeof(int32_t) * (size_t)N);
-  int round = 0, rstart = 0;
-  const guint K = so->len;
+  o->rend[type] = NULL; o->rounds[type] = 0;
+  const guint K = so->len; const Coordinates *sov = (const Coordinates *)so->data;
+  #pragma omp parallel for schedule(static, 4096) reduction(|:exhausted)
   for (int t = 0; t < N; t++) {
     int px = tpos[t] & 0xffff, py = (uint32_t)tpos[t] >> 16;
     int32_t *list = o->nb[type] + (size_t)t * P;
-    int cnt = 0, conflict = 0;
     int32_t *jl = o->nj[type] + (size_t)t * P;
+    int cnt = 0;
     jl[0] = t; list[cnt++] = tpos[t];            /* self first, always */
     for (guint j = 1; j < K; j++) {
-      Coordinates off = g_array_index(so, Coordinates, j);
+      Coordinates off = sov[j];
       int x = px + off.x, y = py + off.y;
       if (x < 0 || y < 0 || x >= W || y >= H) continue;
       size_t pi = (size_t)y * W + x;
-      if (!hv[pi]) continue;
-      if (stamp[pi] == round) conflict = 1;
-      jl[cnt] = pos2t[pi]; list[cnt++] = PACK(x, y);
+      int32_t pt = pos2t[pi];
+      if (type == 0 && !(hv0[pi] || (pt >= 0 && pt < t))) continue;
+      jl[cnt] = pt; list[cnt++] = PACK(x, y);
       if (cnt >= P) break;
     }
     if (cnt < P && !so_complete) exhausted = 1;      /* ran out of the bounded prefix before filling the patch */
-    if (conflict || t - rstart >= o->maxslots) {
-      for (int u = rstart; u < t; u++) o->rend[type][u] = t;
-      round++; rstart = t;
-    }
     o->nc[type][t] = (uint8_t)cnt;
-    stamp[(size_t)py * W + px] = round;
-    hv[(size_t)py * W + px] = 1;
   }
-  for (int u = rstart; u < N; u++) o->rend[type][u] = N;
-  o->rounds[type] = round + 1;
-  free(hv); free(stamp);
   return exhausted;
 }
 
@@ -167,14 +155,19 @@ int prep_run(int W, int H, const uint8_t *rgb, const uint8_t *tmask, const uint8
   double t5 = now();
   int ex = plan_type(o, 0, (const guint8 *)hasValueMap.data->data, sortedOffsets, o->tpos, complete, pos2t);
   if (!ex) { ex = plan_type(o, 1, NULL, sortedOffsets, o->tpos, complete, pos2t); }
-  if (ex) {   /* some target needed more neighbours than the bounded prefix holds: redo with the full GLib sort */
-    free(o->nb[0]); free(o->nc[0]); free(o->rend[0]); free(o->nj[0]);
-    if (o->nb[1]) { free(o->nb[1]); free(o->nc[1]); free(o->rend[1]); free(o->nj[1]); }
+  for (long Rk = getenv("ENGINE_OFFSET_R") ? atol(getenv("ENGINE_OFFSET_R")) : 40; ex; ) {
+    /* some target needed more neighbours than the bounded prefix holds: double the radius (or take the full sort) and replan */
+    free(o->nb[0]); free(o->nc[0]); free(o->nj[0]);
+    if (o->nb[1]) { free(o->nb[1]); free(o->nc[1]); free(o->nj[1]); o->nb[1] = NULL; }
     g_array_free(sortedOffsets, TRUE);
-    double tf = now(); prepareSortedOffsets(&target_map, &corpus_map, &sortedOffsets); o->t_offsets += now() - tf;
-    plan_type(o, 0, (const guint8 *)hasValueMap.data->data, sortedOffsets, o->tpos, 1, pos2t);
-    plan_type(o, 1, NULL, sortedOffsets, o->tpos, 1, pos2t);
-    fprintf(stderr, "offsets: bounded prefix exhausted, fell back to the full sort\n");
+    Rk *= 2; long R2k = Rk * Rk;
+    complete = (R2k >= (long)(ow - 1) * (ow - 1) + (long)(oh - 1) * (oh - 1));
+    double tf = now();
+    if (complete) prepareSortedOffsets(&target_map, &corpus_map, &sortedOffsets); else sortedOffsets = bounded_offsets(ow, oh, R2k);
+    o->t_offsets += now() - tf;
+    ex = plan_type(o, 0, (const guint8 *)hasValueMap.data->data, sortedOffsets, o->tpos, complete, pos2t);
+    if (!ex) ex = plan_type(o, 1, NULL, sortedOffsets, o->tpos, complete, pos2t);
+    fprintf(stderr, "offsets: bounded prefix exhausted, radius now %ld%s\n", Rk, complete ? " (full sort)" : "");
   }
   free(pos2t);
   double t6 = now();

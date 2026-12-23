@@ -4,9 +4,9 @@ set -e
 cd "$(dirname "$0")"; ROOT=$(cd .. && pwd); mode=${1:-all}
 mkdir -p build; stage=build/stage
 if [ ! -d $stage/lib ] || [ "$ROOT/lib/engine.c" -nt $stage/lib/engine.c ]; then rm -rf $stage; mkdir -p $stage; cp -r "$ROOT/lib" $stage/lib; cp "$ROOT/gpu/reference/resynth-config.h" $stage/; fi
-GL=$(pkg-config --cflags glib-2.0); GLL=$(pkg-config --libs glib-2.0)
+GL=$(pkg-config --cflags glib-2.0); GLL="$(pkg-config --libs glib-2.0) -lgomp -lpthread"
 LIBC="$stage/lib/engineParams.c $stage/lib/imageFormat.c $stage/lib/progress.c $stage/lib/targetPixels.c $stage/lib/map.c $stage/lib/targetPointsOrder.c $stage/lib/coordinates.c $stage/lib/bounds.c"
-gcc -O3 -march=native -DG_LOG_DOMAIN='"r"' -I$stage -I$stage/lib $GL -w -c src/prep.c $LIBC
+gcc -O3 -fopenmp -march=native -DG_LOG_DOMAIN='"r"' -I$stage -I$stage/lib $GL -w -c src/prep.c $LIBC
 mv -f *.o build/
 OBJS="build/prep.o build/engineParams.o build/imageFormat.o build/progress.o build/targetPixels.o build/map.o build/targetPointsOrder.o build/coordinates.o build/bounds.o"
 if [ $mode = emu ] || [ $mode = all ]; then
