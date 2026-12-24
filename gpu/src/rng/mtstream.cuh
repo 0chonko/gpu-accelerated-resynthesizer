@@ -17,6 +17,11 @@
  *   MTS_BACKEND_BLOCK (c) one thread block, 227-wide recurrence, runs on one SM, no setup cost
  *   MTS_BACKEND_JUMP  (b) GF(2) jump-ahead substreams, one block each, + count/scan/compact; falls back to (c) for
  *                         requests too small to amortise the substream setup
+ *
+ * engine7 addition: sparse start windows.  The characteristic polynomial phi of MT19937 has 135 terms, and over GF(2)
+ * phi(t)^(2^k) = phi(t^(2^k)), so x[n + 19937*2^k] = XOR over the terms i < 19937 of phi of x[n + i*2^k], exactly.  While generating, the 624-word
+ * window at every 2^k-th position is kept; once 19937 of them exist, each substream start window is the XOR of 134 kept windows
+ * instead of about 10,000 shifted ones.  Until then (and after any serial step) the dense polynomials are used.
  */
 #pragma once
 #include <cuda_runtime.h>
@@ -93,9 +98,20 @@ __global__ void mts_k_apply(const uint32_t* __restrict__ xs, const uint32_t* __r
 }
 
 /* grid S, 256 threads.  MODE 0: count accepted in L raw words of substream s.  MODE 1: write (see mts_model_ops::parallel). */
+#define MTS_SNK 14                /* k */
+#define MTS_SNQ 32768u           /* kept windows, ring (82 MB) */
+#define MTS_SGAP 623u            /* 19937 - 19314: distance of the newest term used; checked against phi at setup */
+/* wins[s] = window at P + s*L, s = 1..S; m0 = index of the kept window at P (P is on the kept grid) */
+__global__ void mts_k_sparse(const uint32_t* __restrict__ snap, const uint32_t* __restrict__ terms, uint32_t nterm, uint64_t m0, uint32_t wstep, uint32_t S, uint32_t* wins) {
+  for (uint32_t i = blockIdx.x * blockDim.x + threadIdx.x; i < S * MTS_N; i += gridDim.x * blockDim.x) {
+    const uint32_t s = i / MTS_N + 1, j = i % MTS_N; const uint64_t m = m0 + (uint64_t)s * wstep - MTS_DEG; uint32_t x = 0;
+    for (uint32_t t = 0; t < nterm; t++) x ^= snap[(size_t)((m + terms[t]) & (MTS_SNQ - 1)) * MTS_N + j];
+    wins[(size_t)s * MTS_N + j] = x;
+  }
+}
 template <int MODE>
 __global__ void mts_k_region(const mts_dev* d, const uint32_t* wins, mts_accept acc, uint64_t L, uint32_t* counts, const uint64_t* offs,
-                             uint32_t rem, uint32_t* out, uint32_t* carry, uint64_t* carry_raw, mts_hstate* hdr_out) {
+                             uint32_t rem, uint32_t* out, uint32_t* carry, uint64_t* carry_raw, mts_hstate* hdr_out, uint32_t* snap, uint64_t sorg) {
   __shared__ uint32_t ring[MTS_N]; __shared__ uint32_t wtot[8];
   const uint32_t tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, s = blockIdx.x;
   for (uint32_t i = tid; i < MTS_N; i += blockDim.x) ring[i] = wins[(size_t)s * MTS_N + i];
@@ -106,6 +122,8 @@ __global__ void mts_k_region(const mts_dev* d, const uint32_t* wins, mts_accept 
     uint32_t a = 0, b = 0, c = 0, r = 0; bool flag = false;
     const uint32_t valid = (uint32_t)(L - done < MTS_STEP ? L - done : MTS_STEP);
     if (tid < MTS_STEP) { a = ring[mts_wrap(slot + tid)]; b = ring[mts_wrap(slot + tid + 1)]; c = ring[mts_wrap(slot + tid + MTS_M)]; r = mts_temper(a); flag = (tid < valid) && r <= acc.maxvalue; }
+    if (MODE == 1 && snap && tid < valid && tid < MTS_STEP) { const uint64_t n = P + done + tid - sorg; const uint32_t j = (uint32_t)n & ((1u << MTS_SNK) - 1);
+      if (j < MTS_N) snap[(size_t)((n >> MTS_SNK) & (MTS_SNQ - 1)) * MTS_N + j] = a; }
     unsigned bal = __ballot_sync(0xffffffffu, flag);
     if (lane == 0) wtot[warp] = __popc(bal);
     __syncthreads();
@@ -145,6 +163,21 @@ struct mts_cuda_ops {
   mts_dev* d = 0; mts_hstate* hpin = 0;
   uint32_t *carry = 0, *xs = 0, *wins = 0, *gdev = 0, *counts = 0; uint64_t *carry_raw = 0, *offs = 0;
   mts_hstate st;
+  uint32_t *snap = 0, *terms = 0, nterm = 0; bool org = false; uint64_t sorg = 0, nsparse = 0, ndense = 0;   /* kept windows start at raw position sorg */
+  /* keep start windows from now on (only worth it for long streams); needs L to be a multiple of 2^k */
+  void enable_sparse(const mts_jump* J) {
+    std::vector<uint32_t> t; for (uint32_t i = 0; i < MTS_DEG; i++) if ((J->phi.w[i >> 6] >> (i & 63)) & 1) t.push_back(i);
+    if ((L & ((1u << MTS_SNK) - 1)) || t.empty() || MTS_DEG - t.back() != MTS_SGAP) return;
+    if (cudaMalloc(&snap, (size_t)MTS_SNQ * MTS_N * 4) != cudaSuccess) { snap = 0; return; }
+    MTS_CK(cudaMalloc(&terms, t.size() * 4)); MTS_CK(cudaMemcpyAsync(terms, t.data(), t.size() * 4, cudaMemcpyHostToDevice, stream)); MTS_CK(cudaStreamSynchronize(stream));
+    nterm = (uint32_t)t.size();
+  }
+  /* The oldest window needed (first substream) must lie after sorg: the very first state word is not a full sequence element.
+     The newest one, 623 grid steps before the window wanted, must be complete before this region starts. */
+  uint32_t sparse_cap() const {
+    if (!snap || !org || st.P + L <= sorg + ((uint64_t)MTS_DEG << MTS_SNK)) return 0;
+    return (uint32_t)((((uint64_t)MTS_SGAP << MTS_SNK) - MTS_N) / L);
+  }
   mts_cuda_ops(const uint32_t mt[MTS_N], uint32_t mti, uint32_t dist, uint64_t L_, uint32_t Smax_, const mts_jump* J, cudaStream_t s)
       : acc(mts_accept_make(dist)), L(L_), Smax(Smax_), stream(s) {
     mts_dev h; memset(&h, 0, sizeof h);
@@ -162,11 +195,12 @@ struct mts_cuda_ops {
     }
     memset(&st, 0, sizeof st);
   }
-  ~mts_cuda_ops() { cudaFree(d); cudaFreeHost(hpin); cudaFree(carry); cudaFree(carry_raw); cudaFree(xs); cudaFree(wins); cudaFree(gdev); cudaFree(counts); cudaFree(offs); }
+  ~mts_cuda_ops() { cudaFree(d); cudaFreeHost(hpin); cudaFree(carry); cudaFree(carry_raw); cudaFree(xs); cudaFree(wins); cudaFree(gdev); cudaFree(counts); cudaFree(offs); cudaFree(snap); cudaFree(terms); }
   void refresh() {
     MTS_CK(cudaMemcpyAsync(hpin, d, sizeof(mts_hstate), cudaMemcpyDeviceToHost, stream)); MTS_CK(cudaStreamSynchronize(stream)); st = *hpin;
   }
   void serial(uint64_t k0, uint64_t k1, uint32_t* out) {
+    org = false;   /* moves P off the kept grid */
     mts_k_serial<<<1, 256, 0, stream>>>(d, acc, k0, k1, out, carry, carry_raw); MTS_CK(cudaGetLastError()); refresh();
   }
   void take_carry(uint32_t* out, uint32_t take) {
@@ -174,11 +208,14 @@ struct mts_cuda_ops {
     mts_k_takefix<<<1, 1, 0, stream>>>(d, carry_raw, take); MTS_CK(cudaGetLastError()); refresh();
   }
   void parallel(uint32_t rem, uint32_t S, uint32_t* out) {
+    if (snap && !org) { org = true; sorg = st.P; }
     mts_k_makexs<<<1, 256, 0, stream>>>(d, xs, wins);
-    mts_k_apply<<<S, 256, 0, stream>>>(xs, gdev, wins);
-    mts_k_region<0><<<S, 256, 0, stream>>>(d, wins, acc, L, counts, offs, rem, out, carry, carry_raw, &d->h);
+    const uint32_t cap = sparse_cap();
+    if (cap && S <= cap) { mts_k_sparse<<<(S * MTS_N + 255) / 256, 256, 0, stream>>>(snap, terms, nterm, (st.P - sorg) >> MTS_SNK, (uint32_t)(L >> MTS_SNK), S, wins); nsparse++; }
+    else { mts_k_apply<<<S, 256, 0, stream>>>(xs, gdev, wins); ndense++; }
+    mts_k_region<0><<<S, 256, 0, stream>>>(d, wins, acc, L, counts, offs, rem, out, carry, carry_raw, &d->h, snap, sorg);
     mts_k_scan<<<1, 1, 0, stream>>>(counts, offs, S, rem, d);
-    mts_k_region<1><<<S, 256, 0, stream>>>(d, wins, acc, L, counts, offs, rem, out, carry, carry_raw, &d->h);
+    mts_k_region<1><<<S, 256, 0, stream>>>(d, wins, acc, L, counts, offs, rem, out, carry, carry_raw, &d->h, snap, sorg);
     mts_k_finish<<<1, 256, 0, stream>>>(d, wins, offs, S, rem, L);
     MTS_CK(cudaGetLastError()); refresh();
   }

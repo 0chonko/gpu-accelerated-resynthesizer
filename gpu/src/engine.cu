@@ -1,4 +1,4 @@
-/* Exact resynthesizer engine v3: sliding speculative window.  One source, two builds:
+/* Exact resynthesizer engine v7: sliding speculative window.  One source, two builds:
      -DEMU      : CPU emulation, every phase is a __host__ __device__ function run by loops over lanes
      -DUSE_CUDA : phases run either inside one cooperative kernel (grid.sync) or as ordinary queued launches
    Semantics: byte-identical to the stock single-threaded engine.  NOTES at the end of the file.
@@ -28,7 +28,7 @@
 #include "prep.h"
 #include "score/common.h"   /* TInfo, probe_range: the standalone scoring kernel K1 */
 #ifdef USE_CUDA
-#include "rng/mtstream.cuh"
+#include "rng/mtstream.cuh"   /* with sparse start windows */
 #include <cuda_runtime.h>
 #include <cooperative_groups.h>
 #include "score/kernels.cuh"
@@ -93,6 +93,7 @@ struct Dev {
   uint32_t *hbest, *rdraws, *kindf, *fsc; int32_t *hpt, *fwin;
   uint8_t *perf, *nm, *estop, *evald, *rd, *rnb, *kindb, *pdeps, *pperf;
   uint64_t *skip, *skey; int64_t *offused;
+  uint32_t *gscr;                     /* scan scratch [Wn] */
   uint64_t *offB, *offG;              /* [Wn+1] offsets relative to the window start */
   uint32_t *setlist, *rlist, *predlist;
   /* probe-kernel probe path (queued driver): per set target a TInfo, 500 probe indices, one result key */
@@ -332,6 +333,34 @@ HD static void ph_scan(const Dev &d, int which, uint32_t tid, uint32_t nt, uint6
   }
   const uint32_t we = wend_of(d, Ps, c.E), n = we - Ps;
   const uint32_t cs = (n + nt - 1) / nt, s0 = tid * cs < n ? tid * cs : n, s1 = s0 + cs < n ? s0 + cs : n;
+#if defined(__CUDA_ARCH__) && !defined(TEST_BAD_GUESS) && !defined(TEST_COUNT_STALE) && !defined(OLD_SCAN)
+  /* load phase with all slots strided over the block (coalesced, independent loads in flight), then the prefix over the chunks */
+  { uint32_t *gs = d.gscr; const uint32_t pr = (uint32_t)d.probes;
+    for (uint32_t q0 = tid; q0 < n; q0 += 8 * nt) {   /* 8 slots per thread per batch: all loads issued before any use */
+      uint32_t ev[8], pf[8], rdv[8], rdr[8], pd[8], pp[8], ld[8];
+      #pragma unroll
+      for (int u = 0; u < 8; u++) { const uint32_t q = q0 + u * nt; const bool in = q < n; const uint32_t k = Ps + (in ? q : 0), r = k & d.wm;
+        ev[u] = *(VQ uint8_t *)&d.evald[r]; pf[u] = *(VQ uint8_t *)&d.perf[r]; rdv[u] = *(VQ uint8_t *)&d.rd[r]; rdr[u] = *(VQ uint32_t *)&d.rdraws[r];
+        pd[u] = *(VQ uint8_t *)&d.pdeps[r]; pp[u] = *(VQ uint8_t *)&d.pperf[r]; ld[u] = d.lastDraws[k]; }
+      #pragma unroll
+      for (int u = 0; u < 8; u++) { const uint32_t q = q0 + u * nt; if (q < n) gs[q] = ev[u] ? (pf[u] ? 0u : (rdv[u] ? rdr[u] : pr)) : (pd[u] != 255 ? (pp[u] ? 0u : pr) : ld[u]); }
+    }
+    BSYNC();
+    uint32_t gv[SCAN_CACHE]; uint64_t sum = 0;   /* chunk in registers: one batch of independent loads */
+    if (s1 - s0 <= SCAN_CACHE) {
+      #pragma unroll
+      for (uint32_t i = 0; i < SCAN_CACHE; i++) { gv[i] = (s0 + i < s1) ? __ldcg(&gs[s0 + i]) : 0u; sum += gv[i]; }
+    } else { for (uint32_t q = s0; q < s1; q++) sum += __ldcg(&gs[q]); }
+    sh[tid] = sum; BSYNC();
+    for (uint32_t o = 1; o < nt; o <<= 1) { uint64_t a = tid >= o ? sh[tid - o] : 0; BSYNC(); sh[tid] += a; BSYNC(); }
+    uint64_t run = o0 + (tid ? sh[tid - 1] : 0);
+    if (s1 - s0 <= SCAN_CACHE) {
+      #pragma unroll
+      for (uint32_t i = 0; i < SCAN_CACHE; i++) if (s0 + i < s1) { out[s0 + i] = run; run += gv[i]; }
+    } else for (uint32_t q = s0; q < s1; q++) { out[q] = run; run += __ldcg(&gs[q]); }
+    if (tid == nt - 1) out[n] = o0 + sh[tid];
+  }
+#else
   uint64_t sum = 0; uint32_t gv[SCAN_CACHE];   /* each guess is loaded once (5 uncached loads per target) */
   const bool cached = (s1 - s0) <= SCAN_CACHE;
   if (cached) for (uint32_t q = s0; q < s1; q++) { gv[q - s0] = guess_of(d, Ps + q, which, 1); sum += gv[q - s0]; }
@@ -341,6 +370,7 @@ HD static void ph_scan(const Dev &d, int which, uint32_t tid, uint32_t nt, uint6
   uint64_t run = o0 + (tid ? sh[tid - 1] : 0);
   for (uint32_t q = s0; q < s1; q++) { out[q] = run; run += cached ? gv[q - s0] : guess_of(d, Ps + q, which, 2); }
   if (tid == nt - 1) out[n] = o0 + sh[tid];
+#endif
 }
 
 /* C: validity of every evaluated window target: stored neighbour sources, R-map skip decisions and stream offset must equal
@@ -351,7 +381,31 @@ HD static void ph_C(const Dev &d, uint32_t lane, uint32_t gw, uint32_t nw)
   Ctl &c = *d.ctl; const uint32_t P0 = c.P, wend = wend_of(d, P0, c.E), Pp = d.P, W = d.W; const int type = c.pass ? 1 : 0;
   for (uint32_t q = gw; q < wend - P0; q += nw) {
     const uint32_t k = P0 + q, r = k & d.wm;
-    if (!d.evald[r]) { if (lane == 0) a_min32(&c.firstbad, k); continue; }
+#ifdef __CUDA_ARCH__
+    if (Pp <= 32) {   /* one neighbour per lane, two dependent rounds of loads instead of a chain; duplicate candidates by shuffles */
+      const size_t b = (size_t)r * Pp; const bool ev = d.evald[r]; const uint32_t cnt = d.nc[type][k];
+      int32_t j = -1, cp = -1, sp = 0;
+      if (lane < Pp) { j = d.nj[type][(size_t)k * Pp + lane]; cp = d.cand[b + lane]; sp = d.srcp[b + lane]; }
+      const uint32_t es = d.estop[r], pf = d.perf[r]; const uint64_t skw = d.skip[r]; const int64_t ou = d.offused[r]; const uint64_t ob = d.offB[q];
+      const bool act = lane < cnt;
+      int32_t cur = 0; uint64_t rp = 0; uint32_t fm = 0;
+      if (act) { cur = j < 0 ? -1 : ((uint32_t)j < k ? d.sv[j] : d.old[j]); }
+      if (act && cp >= 0) { size_t ci = (size_t)uy(cp) * W + ux(cp); rp = d.rprob[ci]; if ((uint32_t)rp == k + 1) fm = d.fmW[ci]; }   /* fmW only matters when the stale entry names this target */
+      if (!ev) { if (lane == 0 && k < ld32(&c.firstbad)) a_min32(&c.firstbad, k); continue; }
+      uint32_t bits = (act && cur != sp) ? 1u : 0u;
+      if (!__any_sync(0xffffffffu, bits & 1)) {
+        bool dup = false;
+        for (uint32_t e2 = 0; e2 < cnt; e2++) { int32_t c2 = __shfl_sync(0xffffffffu, cp, e2); if (e2 < lane && c2 == cp) dup = true; }
+        if (act && lane <= es && cp >= 0 && !dup) {
+          const bool ext = (uint32_t)rp == k + 1 && fm >= k;
+          if (ext != (bool)((skw >> lane) & 1)) bits |= 2; } }
+      if (lane == 0 && !pf && ou != (int64_t)ob) bits |= 4;
+      bits = __reduce_or_sync(0xffffffffu, bits);   /* sm_80+ */
+      if (lane == 0 && bits) { a_or32(&d.kindf[r], bits); if (k < ld32(&c.firstbad)) a_min32(&c.firstbad, k); }
+      continue;
+    }
+#endif
+    if (!d.evald[r]) { if (lane == 0 && k < ld32(&c.firstbad)) a_min32(&c.firstbad, k); continue; }
     const uint32_t cnt = d.nc[type][k]; const size_t b = (size_t)r * Pp; uint32_t bits = 0;
     for (uint32_t e = lane; e < cnt; e += 32) {
       int32_t j = d.nj[type][(size_t)k * Pp + e];
@@ -374,7 +428,7 @@ HD static void ph_C(const Dev &d, uint32_t lane, uint32_t gw, uint32_t nw)
       if (ext != (bool)((d.skip[r] >> e) & 1)) bits |= 2;
     }
     if (lane == 0 && !d.perf[r] && d.offused[r] != (int64_t)d.offB[q]) bits |= 4;
-    if (bits) { a_or32(&d.kindf[r], bits); a_min32(&c.firstbad, k); }
+    if (bits) { a_or32(&d.kindf[r], bits); if (k < ld32(&c.firstbad)) a_min32(&c.firstbad, k); }
   }
 }
 
@@ -417,7 +471,8 @@ HD static void ph_E(const Dev &d, uint32_t gt, uint32_t nt)
         if (j >= 0 && (uint32_t)j >= P2 && (uint32_t)j < k) { if (d.evald[(uint32_t)j & d.wm]) evd++; else ready = false; }
       }
       if (ready) kd = 0;
-      else if (NOPRED_OFF && evd != (k >= wend ? 255u : (uint32_t)d.pdeps[r])) { d.pdeps[r] = (uint8_t)evd; d.predlist[a_add32(&c.npred, 1)] = k; continue; }
+      else if (NOPRED_OFF && evd != (k >= wend ? 255u : (uint32_t)d.pdeps[r])) { d.pdeps[r] = (uint8_t)evd;
+ d.predlist[a_add32(&c.npred, 1)] = k; continue; }
       else continue;
     }
     if (kd != 255) {
@@ -508,32 +563,173 @@ HD static void h_pred(const Dev &d, uint32_t k)
 {
   const uint32_t r = k & d.wm; const int type = d.ctl->pass ? 1 : 0; const uint32_t cnt = d.nc[type][k]; const size_t b = (size_t)r * d.P;
   uint8_t z = 0; for (uint32_t e = 0; e < cnt; e++) if (d.cscore[b + e] == 0) z = 1;
+#ifndef PRED_OFF
+#define PRED_WILD 1
+#endif
+#if PRED_WILD   /* pass 0, a neighbour with no source yet (not evaluated) is unknown: treat it as matching */
+  if (!z && !d.ctl->pass) for (uint32_t e = 0; e < cnt && !z; e++) if (d.cscore[b + e] != INF32) {
+    int32_t cp = d.cand[b + e]; uint32_t ks = 0;
+    for (uint32_t i = 0; i < cnt; i++) { if (d.nj[0][(size_t)k * d.P + i] >= 0 && d.srcp[b + i] < 0) continue; ks += pcost(d, r, i, ux(cp), uy(cp)); }
+    if (ks == 0) z = 1; }
+#endif
   d.pperf[r] = z;
 }
 #ifdef USE_CUDA
+/* ---- fused F, one warp per target, everything in shared memory ---- */
+#ifndef F_BPS
+#define F_BPS 0
+#endif
+#ifndef F_LB
+#define F_LB 1
+#endif
+#ifndef F_GM
+#define F_GM 1   /* grid multiplier of the F kernel */
+#endif
+#define FMAXC 64
+struct FSh { int32_t off[FMAXC], cand[FMAXC]; uint32_t pix[FMAXC], sc[FMAXC]; uint8_t sk[FMAXC]; };
+/* corpus word at (x,y) for F, 0 when outside the image or the corpus; from the tiled copy when it exists (same words, mask in the top byte) */
+__device__ __forceinline__ uint32_t f_cfetch(const Dev &d, int x, int y)
+{
+  if (d.ctile) {
+    unsigned X = x - d.cx0, Y = y - d.cy0; if (X >= (unsigned)d.cbw || Y >= (unsigned)d.cbh) return 0u;
+    return __ldg(d.ctile + ((size_t)(Y >> 1) * d.ctw + (X >> 2)) * 8 + ((Y & 1) << 2) + (X & 3));
+  }
+  if (x < 0 || y < 0 || x >= d.W || y >= d.H) return 0u;
+  return d.cpix[(size_t)y * d.W + x];
+}
+#ifndef F_CH
+#define F_CH 8   /* neighbours per step between bound checks */
+#endif
+/* cost of a neighbour with colour p against corpus word c (0 = outside / masked -> out-of-corpus cost) */
+#define F_WILD 0x80000000u   /* colour of a neighbour that has no source yet: predictions only, costs nothing (as in h_pred) */
+__device__ __forceinline__ uint32_t f_term(uint32_t p, uint32_t c, const Dev &d)
+{
+  if (p & F_WILD) return 0;
+  return (c >> 24) != 255 ? OUT_OF_CORPUS_COST
+    : (uint32_t)d.metric[256 + (int)(p & 255) - (int)(c & 255)] + d.metric[256 + (int)((p >> 8) & 255) - (int)((c >> 8) & 255)]
+    + d.metric[256 + (int)((p >> 16) & 255) - (int)((c >> 16) & 255)];
+}
+__device__ static void f_target(const Dev &d, uint32_t k, uint32_t lane, bool pred, FSh &S, uint32_t cnt, int32_t tp, int32_t np0, int32_t nj0)
+{
+  const uint32_t Pp = d.P, W = d.W, H = d.H, r = k & d.wm; const int type = d.ctl->pass ? 1 : 0;
+  const size_t b = (size_t)r * Pp;   /* first-level loads (nc, tpos, this lane's neighbour) were issued by the caller together with the kind test */
+  /* s1: neighbour data to shared; global copies only for evaluated targets (read by C, G) */
+  for (uint32_t e = lane; e < cnt; e += 32) {
+    int32_t np, j;
+    if (e == lane) { np = np0; j = nj0; } else { np = d.nb[type][(size_t)k * Pp + e]; j = d.nj[type][(size_t)k * Pp + e]; }
+    int dx = ux(np) - ux(tp), dy = uy(np) - uy(tp);
+    int32_t src = j < 0 ? -1 : ((uint32_t)j < k ? d.sv[j] : d.old[j]);
+    uint32_t px = j < 0 ? d.timg[(size_t)uy(np) * W + ux(np)] : (src < 0 ? 0u : (f_cfetch(d, ux(src), uy(src)) & 0xffffffu));
+    int32_t off = (int32_t)(((uint32_t)dx & 0xffff) | ((uint32_t)dy << 16)), cp = -1;
+    uint8_t pre = 0;   /* skip-map test issued with the mask test (same level of the dependent loads); only used when the candidate is valid and not a duplicate */
+    if (src >= 0) { const int cx = ux(src) - (int16_t)(off & 0xffff), cy = uy(src) - (int16_t)((uint32_t)off >> 16);
+      if (cx >= 0 && cy >= 0 && cx < (int)W && cy < (int)d.H) {
+        const size_t ci = (size_t)cy * W + cx; const uint64_t rp = d.rprob[ci]; const uint32_t fm = d.fmW[ci]; const uint32_t cw = f_cfetch(d, cx, cy);
+        if ((cw >> 24) == 255) cp = pk(cx, cy);
+        pre = ((uint32_t)rp == k + 1 && fm >= k); } }
+    S.off[e] = off; S.pix[e] = (pred && type == 0 && j >= 0 && src < 0) ? F_WILD : (px & 0xffffffu); S.cand[e] = cp; S.sk[e] = pre;
+    if (!pred) { d.srcp[b + e] = src; d.pix[b + e] = px; d.soff[b + e] = off; d.cand[b + e] = cp; }
+  }
+  SYNCW();
+  /* s2: duplicates against all earlier candidates, skip map (both map loads issued before the duplicate test) */
+  for (uint32_t cb = 0; cb < cnt; cb += 32) {
+    const uint32_t e = cb + lane; const bool in = e < cnt;
+    int32_t cp = in ? S.cand[e] : -1; uint32_t sc = INF32; uint8_t sk = 0;
+    const uint8_t pre = in ? S.sk[e] : 0;
+    bool dup = false;
+    if (cnt <= 32) { const uint32_t m = __match_any_sync(0xffffffffu, cp); dup = (m & ((1u << lane) - 1u)) != 0; }
+    else if (cp >= 0) for (uint32_t e2 = 0; e2 < e; e2++) if (S.cand[e2] == cp) { dup = true; break; }
+    if (cp >= 0 && !dup) { if (pre) sk = 1; else sc = 0; }
+    if (in) { S.sk[e] = sk; S.sc[e] = sc; }
+  }
+  SYNCW();
+  /* s2b: all (candidate, neighbour) pairs.  Bound: a candidate stops being summed once its partial sum exceeds BND, a real score of
+     another candidate (the first live one, summed in full across lanes) or 0 for predictions; it stays "scored", its value is > BND,
+     so best / first zero / marks are unchanged.  cnt<=16: lane = candidate, two neighbour halves; else lane = candidate. */
+  const uint32_t BND = pred ? 0u : 0xFFFFFFFFu;
+  SYNCW();
+  const uint32_t ew = cnt <= 16 ? 16u : 32u, np2 = 32u / ew, e0 = lane & (ew - 1), part = lane / ew;
+  for (uint32_t eb = 0; eb < cnt; eb += ew) {
+    const uint32_t e = eb + e0; uint32_t sum = 0; const bool live = e < cnt && S.sc[e] != INF32;
+    if (live) {
+      const int32_t cp = S.cand[e]; const int cx = ux(cp), cy = uy(cp);
+      if (np2 == 2) {   /* cnt<=16 */
+        #pragma unroll
+        for (int c0 = 0; c0 < 8; c0 += F_CH) {
+          uint32_t cc[F_CH];
+          #pragma unroll
+          for (int u = 0; u < F_CH; u++) {
+            const uint32_t i = 1 + part + 2 * (c0 + u); cc[u] = 0;
+            if (i < cnt) { const int32_t o = S.off[i]; cc[u] = f_cfetch(d, cx + (int16_t)(o & 0xffff), cy + (int16_t)((uint32_t)o >> 16)); }
+          }
+          #pragma unroll
+          for (int u = 0; u < F_CH; u++) { const uint32_t i = 1 + part + 2 * (c0 + u); if (i < cnt) sum += f_term(S.pix[i], cc[u], d); }
+          if (sum > BND) break;
+        }
+      } else {
+        for (uint32_t i0 = 1; i0 < cnt; i0 += F_CH) {
+          uint32_t cc[F_CH];
+          #pragma unroll
+          for (int u = 0; u < F_CH; u++) { const uint32_t i = i0 + u; cc[u] = 0;
+            if (i < cnt) { const int32_t o = S.off[i]; cc[u] = f_cfetch(d, cx + (int16_t)(o & 0xffff), cy + (int16_t)((uint32_t)o >> 16)); } }
+          #pragma unroll
+          for (int u = 0; u < F_CH; u++) { const uint32_t i = i0 + u; if (i < cnt) sum += f_term(S.pix[i], cc[u], d); }
+          if (sum > BND) break;
+        }
+      }
+    }
+    if (np2 == 2) sum += __shfl_xor_sync(0xffffffffu, sum, 16);
+    if (part == 0 && live) S.sc[e] = sum;
+  }
+  SYNCW();
+  if (pred) {
+    uint32_t any = 0;
+    for (uint32_t cb = 0; cb < cnt; cb += 32) { uint32_t e = cb + lane; any |= __ballot_sync(0xffffffffu, e < cnt && S.sc[e] == 0); }
+    if (lane == 0) d.pperf[r] = any != 0;
+ return;
+  }
+  /* red */
+  uint32_t best = INF32; int win = -1;
+  for (uint32_t cb = 0; cb < cnt; cb += 32) {
+    const uint32_t e = cb + lane; const uint32_t v = e < cnt ? S.sc[e] : INF32; uint32_t m = v;
+    #pragma unroll
+    for (int o = 16; o; o >>= 1) m = min(m, __shfl_xor_sync(0xffffffffu, m, o));
+    if (m < best) { best = m; win = (int)cb + __ffs(__ballot_sync(0xffffffffu, v == m)) - 1; }
+  }
+  const int z = best == 0 ? win : -1; const uint32_t es = z >= 0 ? (uint32_t)z : cnt - 1;
+  uint64_t sb = 0; uint32_t nm = 0;
+  for (uint32_t cb = 0; cb <= es; cb += 32) {
+    const uint32_t e = cb + lane; const bool in = e <= es;
+    sb |= (uint64_t)__ballot_sync(0xffffffffu, in && S.sk[e]) << cb;
+    const bool mk = in && (z < 0 || (int)e < z) && S.sc[e] != INF32;
+    const uint32_t mm = __ballot_sync(0xffffffffu, mk);
+    if (mk) d.marks[b + nm + __popc(mm & ((1u << lane) - 1u))] = S.cand[e];
+    nm += __popc(mm);
+  }
+  if (lane == 0) {
+    d.hbest[r] = best; d.hpt[r] = win >= 0 ? S.cand[win] : -1; d.perf[r] = z >= 0; d.nm[r] = (uint8_t)nm; d.estop[r] = (uint8_t)es; d.skip[r] = sb;
+    d.evald[r] = 1;
+    if (z >= 0) a_add64(&d.ctl->perfectEv, 1);
+    enlist(d, k);
+  }
+
+}
 __device__ static void ph_F(const Dev &d, uint32_t lane, uint32_t gw, uint32_t nw)
 {
-  Ctl &c = *d.ctl; const uint32_t ns = ld32(&c.nset);
-  for (uint32_t q = gw; q < ns; q += nw) {
-    const uint32_t k = d.setlist[q];
-    if (d.kindb[k & d.wm] == 3) { if (lane == 0) enlist(d, k); continue; }
-    h_s1(d, k, lane); SYNCW();
-    h_s2(d, k, lane); SYNCW();
-#if H_ALLPAIRS
-    h_s2b(d, k, lane); SYNCW();
-#endif
-    if (lane == 0) { h_red(d, k); enlist(d, k); }
-    SYNCW();
-  }
+  Ctl &c = *d.ctl; const uint32_t ns = ld32(&c.nset); const int type = c.pass ? 1 : 0;
+  __shared__ FSh fsh[BS / 32]; FSh &S = fsh[threadIdx.x >> 5];
+  const uint32_t k0 = gw < (uint32_t)d.Wn ? d.setlist[gw] : 0u;   /* speculative: same level as nset */
   const uint32_t np = ld32(&c.npred);
-  for (uint32_t q = gw; q < np; q += nw) {
-    const uint32_t k = d.predlist[q];
+  for (uint32_t q = gw; q < ns + np; q += nw) {   /* set and predicted targets in one list: no second round of latency */
+    const bool pr = q >= ns; const uint32_t k = (q == gw && !pr) ? k0 : pr ? d.predlist[q - ns] : d.setlist[q];
+    const uint32_t kb_ = d.kindb[k & d.wm], cnt = d.nc[type][k]; const int32_t tp = d.tpos[k];
+    int32_t np0 = 0, nj0 = -1; if (lane < d.P) { np0 = d.nb[type][(size_t)k * d.P + lane]; nj0 = d.nj[type][(size_t)k * d.P + lane]; }
+    if (!pr && kb_ == 3) { if (lane == 0) enlist(d, k); continue; }
+    if (cnt <= FMAXC) { f_target(d, k, lane, pr, S, cnt, tp, np0, nj0); SYNCW(); continue; }
     h_s1(d, k, lane); SYNCW();
     h_s2(d, k, lane); SYNCW();
-#if H_ALLPAIRS
     h_s2b(d, k, lane); SYNCW();
-#endif
-    if (lane == 0) h_pred(d, k);
+    if (lane == 0) { if (pr) h_pred(d, k); else { h_red(d, k); enlist(d, k); } }
     SYNCW();
   }
 }
@@ -803,7 +999,7 @@ __global__ void q_scan(Dev d, int which) { __shared__ uint64_t sh[BS]; if (ld32(
 __global__ void q_C(Dev d) { LIVE(); ph_C(d, threadIdx.x & 31, GT >> 5, NT >> 5); }
 __global__ void q_D(Dev d) { LIVE(); ph_D(d, GT, NT); }
 __global__ void q_E(Dev d) { LIVE(); ph_E(d, GT, NT); }
-__global__ void q_F(Dev d) { LIVE(); ph_F(d, threadIdx.x & 31, GT >> 5, NT >> 5); }
+__global__ void __launch_bounds__(BS, F_LB) q_F(Dev d) { LIVE(); ph_F(d, threadIdx.x & 31, GT >> 5, NT >> 5); }
 #if PROBE_ORDER
 /* neighbour order of every set target by one warp: lane e holds neighbour e, ranks by shuffles (queued driver; ph_G skips these targets when d.worder).
    Order only decides which neighbour is scored first, any order is exact. */
@@ -844,7 +1040,7 @@ __global__ void q_AB(Dev d) { __shared__ uint64_t sh[BS]; LIVE(); if (blockIdx.x
 __global__ void q_DE(Dev d) { LIVE(); ph_D(d, GT, NT); ph_E(d, GT, NT); }
 __global__ void q_D2(Dev d) { LIVE(); ph_D(d, GT, NT); }
 __global__ void q_E2(Dev d) { LIVE(); ph_E(d, GT, NT); }
-__global__ void q_FS(Dev d)   /* F; the last block to finish scans the offsets */
+__global__ void __launch_bounds__(BS, F_LB) q_FS(Dev d)   /* F; the last block to finish scans the offsets */
 {
   __shared__ uint32_t last; __shared__ uint64_t sh[BS]; LIVE(); ph_F(d, threadIdx.x & 31, GT >> 5, NT >> 5);
   __threadfence(); __syncthreads();
@@ -913,7 +1109,7 @@ int main(int argc, char **argv)
   size_t pixels = (size_t)W * H;
   uint8_t *rgb = (uint8_t *)malloc(pixels * 3), *tm = (uint8_t *)malloc(pixels), *cm = (uint8_t *)malloc(pixels);
   if (!read_exact(argv[3], rgb, pixels * 3) || !read_exact(argv[4], tm, pixels) || !read_exact(argv[5], cm, pixels)) return 2;
-  if (patch > 64 || patch < 1) { fprintf(stderr, "engine6: patch must be 1..64\n"); return 2; }
+  if (patch > 64 || patch < 1) { fprintf(stderr, "engine7: patch must be 1..64\n"); return 2; }
   size_t tcount_est = 0; for (size_t i = 0; i < pixels; i++) tcount_est += tm[i] == 255;
   int Wn = getenv("ENGINE_WINDOW") ? atoi(getenv("ENGINE_WINDOW")) : 1024;
   if (!getenv("ENGINE_WINDOW")) { double nt_ = 2.5 * sqrt((double)tcount_est); int e_ = (int)floor(log2(nt_) + 0.3); Wn = 1 << (e_ < 6 ? 6 : e_ > 13 ? 13 : e_); }
@@ -1011,6 +1207,8 @@ int main(int argc, char **argv)
   d.rnb = dalloc<uint8_t>(Wn); d.kindb = dalloc<uint8_t>(Wn); d.pperf = dalloc<uint8_t>(Wn); d.predlist = dalloc<uint32_t>(Wn);
   { std::vector<uint8_t> ff(Wn, 255); d.pdeps = dup(ff.data(), (size_t)Wn); }
   d.skip = dalloc<uint64_t>(Wn); d.skey = dalloc<uint64_t>(Wn); d.offused = dalloc<int64_t>(Wn);
+
+  d.gscr = dalloc<uint32_t>(Wn);
   d.offB = dalloc<uint64_t>(Wn + 1); d.offG = dalloc<uint64_t>(Wn + 1);
   d.setlist = dalloc<uint32_t>(Wn); d.rlist = dalloc<uint32_t>(Wn);
   { /* ordering weights: expected metric cost of channel value v against the corpus colour histogram */
@@ -1051,10 +1249,12 @@ int main(int argc, char **argv)
   cudaDeviceProp prop; CK(cudaGetDeviceProperties(&prop, 0));
   int bps = 0;
   CK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&bps, k_coop, BS, 0));
+  if (queued) bps = 8;   /* the queued kernels' grid must not shrink when k_coop (which inlines everything) needs more registers; 8 = what k_coop gave with 64 registers */
   int grid = bps * prop.multiProcessorCount;
   if (getenv("ENGINE_GRID")) grid = atoi(getenv("ENGINE_GRID"));
   if (!queued && (!prop.cooperativeLaunch || grid < 2)) { fprintf(stderr, "no cooperative launch\n"); return 4; }
   if (queued && grid < 1) grid = 1;
+  int fgrid = F_BPS ? F_BPS * prop.multiProcessorCount : grid * F_GM;   /* grid of the F kernel */
   CK(cudaDeviceSynchronize());
 #else
   memcpy(d.ctl, &hc, sizeof hc);
@@ -1081,14 +1281,16 @@ int main(int argc, char **argv)
                   for (int q = 0; q <= 128; q++) ok = ok && fread(&J->g[q], sizeof(mts_poly), 1, jf) == 1; }
         fclose(jf); }
       if (!ok) { fprintf(stderr, "jump table %s missing: computing it (about 2 s)\n", pth); ok = mts_jump_init(J, 1u << 17, 128); } }
-    if (ok) ms = new mts_stream_ctl(mt, mti, o.ncorp, 1u << 17, 128, 4ull << 17, J, gstream);
+    if (ok) ms = new mts_stream_ctl(mt, mti, o.ncorp, 1u << 17, 128, 1, J, gstream);
     if (!ms) { fprintf(stderr, "gpu rng unavailable, using host rng\n"); use_gpu_rng = false; }
     else if (getenv("ENGINE_RNG_CHECK")) {   /* first 4M accepted values against GLib on a copy of the generator */
       uint64_t n = 4u << 20; uint32_t *dd; CK(cudaMalloc(&dd, n * 4)); std::vector<uint32_t> hh(n), rr(n);
       mts_produce(ms, 0, n, dd); CK(cudaMemcpy(hh.data(), dd, n * 4, cudaMemcpyDeviceToHost)); rng_peek(&o, rr.data(), n);
       size_t bad = 0; for (uint64_t q = 0; q < n; q++) bad += hh[q] != rr[q];
       fprintf(stderr, "rng check: %llu draws, %zu mismatches vs GLib\n", (unsigned long long)n, bad); cudaFree(dd);
-      { mts_jump *J2 = new mts_jump(*J); delete ms; ms = new mts_stream_ctl(mt, mti, o.ncorp, 1u << 17, 128, 4ull << 17, J2, gstream); } }
+      { mts_jump *J2 = new mts_jump(*J); delete ms; ms = new mts_stream_ctl(mt, mti, o.ncorp, 1u << 17, 128, 1, J2, gstream); } }
+    if (ms) { uint64_t ub = 0; for (int i = 0; i < o.npass; i++) ub += (uint64_t)o.passN[i] * probes;   /* kept start windows need 327M numbers of history before they pay */
+      if (ub > (1ull << 30) && !getenv("ENGINE_RNG_DENSE")) ((mts_stream_ctl *)ms)->ops.enable_sparse(((mts_stream_ctl *)ms)->jump); }
     CK(cudaDeviceSynchronize());   /* the generator's state went up on the default stream, its kernels run on a non-blocking one */
     t_rng_init = now() - a0;
   }
@@ -1122,21 +1324,23 @@ int main(int argc, char **argv)
   /* ENGINE_DUMP_PROBES=path,stride,cap (with ENGINE_PHASETIME): dump every stride-th round's probe batch (TInfo, 500 corpus indices, K1 result) */
   bool dump_on = false; FILE *dumpf = nullptr; long dstride = 1, dcap = 0, dcount = 0; Ctl *d_ctlsave = nullptr;
   if (getenv("ENGINE_DUMP_PROBES") && ptime) { char pth[512]; if (sscanf(getenv("ENGINE_DUMP_PROBES"), "%511[^,],%ld,%ld", pth, &dstride, &dcap) == 3) { dumpf = fopen(pth, "wb"); dump_on = dumpf != nullptr; d_ctlsave = dalloc<Ctl>(1); } }
+  const int gridC = getenv("ENGINE_GRIDC") ? atoi(getenv("ENGINE_GRIDC")) : grid;   /* C is latency bound, one warp per target: more warps */
+  const int k1s = probes > 448 ? 8 : (probes + 63) / 64;   /* k1_big blocks per target: at most 64 probes each, one per thread; extra blocks would sit idle */
   auto enqueue_round = [&](cudaStream_t st, bool timed) {
     int ph = 0;
     auto mark = [&]() { if (timed) CK(cudaEventRecord(pev[ph], st)); ph++; };
     if (timed) CK(cudaEventRecord(pev[0], st)); ph = 1;
     q_AB<<<grid, BS, 0, st>>>(d); mark();
-    q_C<<<grid, BS, 0, st>>>(d); mark(); 
+    q_C<<<gridC, BS, 0, st>>>(d); mark(); 
 #ifndef MERGED_DE
       q_D2<<<grid, BS, 0, st>>>(d); mark(); q_E2<<<grid, BS, 0, st>>>(d); mark();
 #else
       q_DE<<<grid, BS, 0, st>>>(d); mark();
 #endif
 
-    q_FS<<<grid, BS, 0, st>>>(d); mark(); q_G<<<grid, BS, 0, st>>>(d); mark();
+    q_FS<<<fgrid, BS, 0, st>>>(d); mark(); q_G<<<grid, BS, 0, st>>>(d); mark();
     if (d.kb) { PK pk{d.tinfo, d.idxb, d.outk, FeTile42{d.ctile, d.cx0, d.cy0, d.cbw, d.cbh, d.ctw}, d.metric256, probes, d.ctl};
-      if (d.ksel == 2) k1_big<<<dim3(8, Wn < 1024 ? Wn : 1024), 64, 0, st>>>(pk); else k1_pp<<<16 * prop.multiProcessorCount, 256, 0, st>>>(pk); mark(); }
+      if (d.ksel == 2) k1_big<<<dim3(k1s, Wn < 1024 ? Wn : 1024), 64, 0, st>>>(pk); else k1_pp<<<16 * prop.multiProcessorCount, 256, 0, st>>>(pk); mark(); }
     else { q_H<<<grid, BS, 0, st>>>(d); mark(); }
     if (dump_on) CK(cudaMemcpyAsync(d_ctlsave, d.ctl, sizeof(Ctl), cudaMemcpyDeviceToDevice, st));
     q_IZ<<<grid, BS, 0, st>>>(d); mark();
@@ -1148,9 +1352,10 @@ int main(int argc, char **argv)
            CK(cudaStreamEndCapture(strm, &graph)); CK(cudaGraphInstantiate(&gexec, graph, 0)); }
   }
 #endif
-  /* queued driver + GPU generator: a host thread keeps the ring filled ahead of the rounds on its own stream */
+  /* the ring is refilled between batches of rounds (default).  ENGINE_RNG_ASYNC=1: a host thread keeps it filled on its own stream while
+     rounds run; measured slower, the generator's kernels then take the GPU from the rounds */
   std::atomic<uint64_t> gen_pub(0); std::atomic<bool> pstop(false); std::thread prod;
-  const bool async_rng = queued && use_gpu_rng && !getenv("ENGINE_RNG_SYNC");
+  const bool async_rng = queued && use_gpu_rng && getenv("ENGINE_RNG_ASYNC");
   const uint64_t need_ahead = 2ull * (Wn + 2) * probes;
 #ifdef USE_CUDA
   if (async_rng) prod = std::thread([&]() {
@@ -1187,7 +1392,11 @@ int main(int argc, char **argv)
     double c = now(); t_up += c - b;
 #ifdef USE_CUDA
     if (queued) {
+      int nb = batch; Ctl kc; bool known = false;
       while (true) {
+        { const Ctl &s = known ? kc : cur;   /* launch about as many rounds as the ring can feed (a paused round still costs a launch); only a guess */
+          nb = batch; const uint64_t dr = s.rounds ? s.oP / s.rounds : 0;
+          if (!async_rng && dr) { const uint64_t left = s.gend > s.oP + need_ahead ? s.gend - s.oP - need_ahead : 0; const uint64_t e = left / dr + 1; if (e < (uint64_t)nb) nb = (int)e; } }
         if (ptime) {   /* one round at a time, events between kernels (per-phase cost; includes launch gaps) */
           enqueue_round(strm, true); CK(cudaStreamSynchronize(strm));
           if (dump_on && dcount < dcap && (prounds % dstride) == 0) { Ctl sv; d2h(&sv, d_ctlsave, 1);
@@ -1196,9 +1405,9 @@ int main(int argc, char **argv)
               fwrite(hdr, 4, 4, dumpf); fwrite(ti.data(), sizeof(TInfo), nr, dumpf); fwrite(ix.data(), 4, (size_t)nr * NPR, dumpf); fwrite(ok.data(), 4, nr, dumpf); dcount++; } }
           Ctl s0; d2h(&s0, d.ctl, 1); if (s0.status == ST_RUN || s0.status == ST_NEED_CHUNK) { prounds++; for (int p = 0; p < 8; p++) { float ms; CK(cudaEventElapsedTime(&ms, pev[p], pev[p + 1])); pacc[p] += ms; } }
         } else {
-        for (int i = 0; i < batch; i++) CK(cudaGraphLaunch(gexec, strm));
+        for (int i = 0; i < nb; i++) CK(cudaGraphLaunch(gexec, strm));
         CK(cudaStreamSynchronize(strm)); }
-        Ctl s; d2h(&s, d.ctl, 1); if (s.status != ST_RUN) break;
+        Ctl s; d2h(&s, d.ctl, 1); if (s.status != ST_RUN) break; kc = s; known = true;
       }
     } else {
       void *args[] = { &d };
@@ -1238,7 +1447,7 @@ int main(int argc, char **argv)
     t_kern += now() - c;
     d2h(&cur, d.ctl, 1);
     if (cur.status == ST_BROKEN) {
-      fprintf(stderr, "engine6: internal error, stream base %llu != committed draws %llu in round %llu; no output written\n",
+      fprintf(stderr, "engine7: internal error, stream base %llu != committed draws %llu in round %llu; no output written\n",
               (unsigned long long)cur.oP2, (unsigned long long)cur.draws, (unsigned long long)cur.rounds);
 #ifdef USE_CUDA
       pstop.store(true); if (prod.joinable()) prod.join();

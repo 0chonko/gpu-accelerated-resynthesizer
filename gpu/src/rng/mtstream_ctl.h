@@ -61,6 +61,8 @@ struct mts_ctl {
       }
       if (par_min && n >= par_min && max_par) {
         uint64_t m = n < max_par ? n : max_par;
+        const uint32_t cap = ops.sparse_cap();   /* 0, or the most substreams whose start windows the sparse recurrence can supply */
+        if (cap && cap < Smax) { uint64_t c = (uint64_t)cap * L; c -= c >> 7; if (mts_raw_budget(acc, c) > (uint64_t)cap * L) c = max_par / Smax * cap; if (m > c) m = c; }
         uint64_t S = (mts_raw_budget(acc, m) + L - 1) / L;
         ops.parallel((uint32_t)m, (uint32_t)S, out + (next - base));
         if (ops.st.shortfall) return false;
