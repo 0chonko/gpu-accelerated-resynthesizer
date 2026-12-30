@@ -1,0 +1,36 @@
+# Resynthesizer on the GPU
+
+A CUDA version of the engine in `../lib`. Same output, byte for byte.
+
+On images around 3000x4000 I get 33 to 228 times the speed of one CPU core, and 22 to 50 times the 12-thread build
+(RTX 3060 Ti, i7-11700). Command line only, not hooked into GIMP yet.
+
+## Build and run
+
+Needs CUDA (I use 13.2), an Ampere or newer GPU, GLib 2, gcc.
+
+```
+make        # build/resynth-gpu
+make cpu    # build/resynth-cpu, the original engine, same arguments
+build/resynth-gpu WIDTH HEIGHT rgb.raw target.raw corpus.raw out.rgb 16 500
+```
+
+Images are raw 8-bit RGB. Masks are one byte per pixel: 255 in `target.raw` means fill, 255 in `corpus.raw` means copy from.
+The last two numbers are patch size (1 to 64) and probes. Exit code 5: the self-check failed, nothing was written.
+Other GPU generation: `make ARCH=sm_89`. Everything else: `make help`.
+
+## Tests
+
+```
+tests/gen_cases.py
+make cpu && tests/make_refs.py build/resynth-cpu
+make test        # GPU against CPU
+make test-emu    # no GPU needed
+```
+
+GPU tests go through `tools/gpurun`: one run at a time, 60 s limit, stays off a busy GPU.
+
+## Where things are
+
+`src/main.cu` is the whole run. The algorithm is in `src/phases/`, the kernels in `src/cuda/`, random numbers in `src/rng/`,
+host setup in `src/host/`. How it works: [docs/DESIGN.md](docs/DESIGN.md). Earlier versions are in the git history (v1 to v7).
