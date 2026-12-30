@@ -1,0 +1,102 @@
+{
+ "src/core/probe_format.h:probe_range": {
+  "ccn": 3,
+  "lines": 7,
+  "params": 10
+ },
+ "src/cuda/plan.cuh:k_plan": {
+  "ccn": 28,
+  "lines": 32,
+  "params": 19
+ },
+ "src/cuda/plan.cuh:k_plan_warp": {
+  "ccn": 24,
+  "lines": 26,
+  "params": 18
+ },
+ "src/cuda/probe_kernels.cuh:k1_big": {
+  "ccn": 19,
+  "lines": 31,
+  "params": 1
+ },
+ "src/cuda/round_kernels.cuh:ph_G_order": {
+  "ccn": 19,
+  "lines": 19,
+  "params": 3
+ },
+ "src/host/device_setup.h:setup_probe_corpus": {
+  "ccn": 17,
+  "lines": 17,
+  "params": 2
+ },
+ "src/host/prep.c:bounded_offsets": {
+  "ccn": 19,
+  "lines": 21,
+  "params": 3
+ },
+ "src/host/prep.c:order_fast": {
+  "ccn": 22,
+  "lines": 49,
+  "params": 5
+ },
+ "src/host/prep.c:prep_run": {
+  "ccn": 27,
+  "lines": 97,
+  "params": 10
+ },
+ "src/main.cu:main": {
+  "ccn": 17,
+  "lines": 46,
+  "params": 2
+ },
+ "src/phases/candidates.h:f_gather": {
+  "ccn": 18,
+  "lines": 21,
+  "params": 9
+ },
+ "src/phases/candidates.h:f_reduce": {
+  "ccn": 16,
+  "lines": 27,
+  "params": 5
+ },
+ "src/phases/candidates.h:f_target": {
+  "ccn": 6,
+  "lines": 14,
+  "params": 9
+ },
+ "src/phases/commit.h:c_lanes": {
+  "ccn": 20,
+  "lines": 28,
+  "params": 4
+ },
+ "src/phases/commit.h:c_warp": {
+  "ccn": 26,
+  "lines": 23,
+  "params": 4
+ },
+ "src/phases/commit.h:ph_E": {
+  "ccn": 19,
+  "lines": 26,
+  "params": 3
+ },
+ "src/phases/probes.h:neighbor_rank": {
+  "ccn": 17,
+  "lines": 15,
+  "params": 4
+ },
+ "src/phases/window.h:ph_scan": {
+  "ccn": 38,
+  "lines": 52,
+  "params": 5
+ },
+ "src/rng/mtstream.cuh:mts_k_region": {
+  "ccn": 23,
+  "lines": 32,
+  "params": 13
+ },
+ "src/rng/mtstream.h:mts_cpu_fill": {
+  "ccn": 21,
+  "lines": 43,
+  "params": 3
+ }
+}
