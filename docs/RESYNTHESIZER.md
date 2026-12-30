@@ -5,27 +5,14 @@
 [![macOS Build](https://github.com/bootchk/resynthesizer/actions/workflows/macos-build.yaml/badge.svg)](https://github.com/bootchk/resynthesizer/actions/workflows/macos-build.yaml)
 
 
-This is the branch for development of Resynthesizer compatible with the GIMP application v3.0.0 and later.
+This is Resynthesizer version 3, for GIMP 3.0 and later, with an optional GPU engine: see [the README](../README.md).
 
-This fork can run the engine on an NVIDIA GPU, with the same output: see [`lib/cuda/`](../lib/cuda/).
-
-See README.md in branch "master" for more general information about the Resynthesizer suite.
-
-See NEWS and ChangeLog in this branch for discussion of what changed from Resynthesizer v2.
+For more general information about the Resynthesizer suite, and for the GIMP 2 version, see the
+[original repository](https://github.com/bootchk/resynthesizer).
 
 Version 3.0.1 builds and install localization data (i18n).
 A build on the Windows platform that installs i18n might not work.
 Since 3.0.1 the build defaults to installing i18n data.
-
-This is the development branch for Resynthesizer version 3, for GIMP version 3.
-The "master" branch is for GIMP 2.
-The master branch is essentially frozen and probably won't change even to fix bugs.
-The GIMP 2.10 branch is also frozen.
-
-The development model is: only one branch is the current release, this one for GIMP 3.0, or master for GIMP 2.10.
-Any other branches in this repo are for development and experiments; they might not work.
-This branch is intended to build and work.
-This branch may lag releases of the GIMP app.
 
 Resynthesizer v3 depends on the GIMP library (typical package name libgimp-3.0-dev.)
 The API for the GIMP library is intended to be API stable.

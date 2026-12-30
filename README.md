@@ -1,4 +1,4 @@
-# GPU Resynthesizer
+# GPU-accelerated Resynthesizer
 
 [Resynthesizer](https://github.com/bootchk/resynthesizer)'s texture synthesis (heal, fill, extend a border) as a CUDA algorithm that
 writes **the same bytes** as the single-threaded CPU engine.
@@ -45,7 +45,8 @@ A wrong guess costs time, never correctness. The CPU's random numbers are reprod
 
 ![Three rounds of a sliding window: checked pixels are kept, failed ones are computed again](gpu/docs/rounds.png)
 
-Full description: [`lib/cuda/DESIGN.md`](lib/cuda/DESIGN.md).
+Full description: [`lib/cuda/DESIGN.md`](lib/cuda/DESIGN.md). The story behind it, with figures:
+[19 Minutes to 5 Seconds](https://blog.0chonko.dev/blog/exact-gpu-resynthesizer/).
 
 ## Quick start
 
@@ -61,7 +62,7 @@ build/resynth-gpu WIDTH HEIGHT rgb.raw target.raw corpus.raw out.rgb 16 500
 
 Images are raw 8-bit RGB. Masks are one byte per pixel: 255 in `target.raw` means fill, 255 in `corpus.raw` means copy from.
 
-**In the engine library, with CPU fallback:**
+**In the engine library (GIMP 3), with CPU fallback:**
 
 ```
 meson setup build -Dsynth-cuda=true
