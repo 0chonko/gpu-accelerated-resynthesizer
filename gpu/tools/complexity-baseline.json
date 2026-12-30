@@ -1,0 +1,102 @@
+{
+ "../lib/cuda/core/probe_format.h:probe_range": {
+  "ccn": 3,
+  "lines": 7,
+  "params": 10
+ },
+ "../lib/cuda/host/device_setup.h:setup_probe_corpus": {
+  "ccn": 17,
+  "lines": 17,
+  "params": 2
+ },
+ "../lib/cuda/kernels/plan.cuh:k_plan": {
+  "ccn": 29,
+  "lines": 33,
+  "params": 19
+ },
+ "../lib/cuda/kernels/plan.cuh:k_plan_warp": {
+  "ccn": 24,
+  "lines": 26,
+  "params": 18
+ },
+ "../lib/cuda/kernels/probe_kernels.cuh:k1_big": {
+  "ccn": 19,
+  "lines": 31,
+  "params": 1
+ },
+ "../lib/cuda/kernels/round_kernels.cuh:ph_G_order": {
+  "ccn": 19,
+  "lines": 19,
+  "params": 3
+ },
+ "../lib/cuda/phases/candidates.h:f_gather": {
+  "ccn": 18,
+  "lines": 21,
+  "params": 9
+ },
+ "../lib/cuda/phases/candidates.h:f_reduce": {
+  "ccn": 16,
+  "lines": 27,
+  "params": 5
+ },
+ "../lib/cuda/phases/candidates.h:f_target": {
+  "ccn": 6,
+  "lines": 14,
+  "params": 9
+ },
+ "../lib/cuda/phases/commit.h:c_lanes": {
+  "ccn": 20,
+  "lines": 28,
+  "params": 4
+ },
+ "../lib/cuda/phases/commit.h:c_warp": {
+  "ccn": 26,
+  "lines": 23,
+  "params": 4
+ },
+ "../lib/cuda/phases/commit.h:ph_E": {
+  "ccn": 19,
+  "lines": 26,
+  "params": 3
+ },
+ "../lib/cuda/phases/probes.h:neighbor_rank": {
+  "ccn": 17,
+  "lines": 15,
+  "params": 4
+ },
+ "../lib/cuda/phases/window.h:ph_scan": {
+  "ccn": 38,
+  "lines": 52,
+  "params": 5
+ },
+ "../lib/cuda/rng/mtstream.cuh:mts_k_region": {
+  "ccn": 23,
+  "lines": 32,
+  "params": 13
+ },
+ "../lib/cuda/rng/mtstream.h:mts_cpu_fill": {
+  "ccn": 21,
+  "lines": 43,
+  "params": 3
+ },
+ "../lib/refinerCuda.h:refinerCuda": {
+  "ccn": 14,
+  "lines": 86,
+  "params": 12
+ },
+ "src/prep.c:bounded_offsets": {
+  "ccn": 19,
+  "lines": 21,
+  "params": 3
+ },
+ "src/prep.c:order_fast": {
+  "ccn": 22,
+  "lines": 49,
+  "params": 5
+ },
+ "src/prep.c:prep_run": {
+  "ccn": 27,
+  "lines": 97,
+  "params": 10
+ }
+}

@@ -68,6 +68,16 @@ option('synth-use-glib-threads', type : 'boolean', value : true)
 
 
 
+# CUDA
+
+# Run the engine on an NVIDIA GPU when there is one, with the same output as the CPU.
+# Needs nvcc (on PATH or in CUDACXX) and synth-use-glib.  See lib/cuda/README.md.
+
+option('synth-cuda', type : 'boolean', value : false)
+option('synth-cuda-arch', type : 'string', value : 'sm_86')
+
+
+
 # Use GLib for platform independence
 #
 # The goal is a very portable engine,

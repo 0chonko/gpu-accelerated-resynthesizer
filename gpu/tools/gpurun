@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Only way to touch the GPU. usage: gpurun CMD...   exit 75 = GPU not available, do CPU-side work instead.
+# Serialises our runs, refuses when other jobs leave little memory, caps runtime at 60 s.
+need=3000   # fixed floor, deliberately not overridable: leaves room for other jobs
+exec 9>/tmp/resynth-gpu.lock; flock -w 300 9 || exit 75
+free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits)
+[ "$free" -ge "$need" ] || { echo "gpurun: only ${free} MB free, need ${need}; not running" >&2; exit 75; }
+# a job that just started has not claimed its memory yet: stay off until every foreign process is 180 s old
+for p in $(nvidia-smi --query-compute-apps=pid --format=csv,noheader); do
+  age=$(ps -o etimes= -p "$p" | tr -d ' '); [ "${age:-0}" -ge 180 ] || { echo "gpurun: process $p is only ${age:-?}s old; not running" >&2; exit 75; }
+done
+# another job can also grow at any time: keep our footprint small and runs short
+others=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader | wc -l)
+echo "gpurun: contended_by=$others other compute processes" >&2
+exec timeout --signal=TERM --kill-after=2s 60s "$@"

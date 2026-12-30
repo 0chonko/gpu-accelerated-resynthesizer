@@ -7,6 +7,8 @@
 
 This is the branch for development of Resynthesizer compatible with the GIMP application v3.0.0 and later.
 
+This fork can run the engine on an NVIDIA GPU, with the same output: see [`lib/cuda/`](lib/cuda/).
+
 See README.md in branch "master" for more general information about the Resynthesizer suite.
 
 See NEWS and ChangeLog in this branch for discussion of what changed from Resynthesizer v2.

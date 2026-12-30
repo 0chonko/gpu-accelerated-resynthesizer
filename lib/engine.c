@@ -419,16 +419,14 @@ TODO, for uncropping, where the target surrounds the corpus,
 this might be vastly many more offsets than are needed for good synthesis.
 But at worst, if not used they get paged out from virtual memory.
 */
+/* every offset of a width x height lattice, nearest first; also used by gpu/src/host/prep.c */
 static void
-prepareSortedOffsets(
-  Map* targetMap,
-  Map* corpusMap,
+prepareSortedOffsetsReference(
+  gint width,
+  gint height,
   PointVector* sortedOffsets
   )
 {
-  // Minimum().  Use smaller dimension of corpus and target.
-  gint width = (corpusMap->width < targetMap->width ? corpusMap->width : targetMap->width);
-  gint height = (corpusMap->height < targetMap->height ? corpusMap->height : targetMap->height);
   guint allocatedSize = (2*width-1)*(2*height-1);   // eg for width==3, [-2,-1,0,1,2], size==5
 
   *sortedOffsets = g_array_sized_new (FALSE, TRUE, sizeof(Coordinates), allocatedSize); //Reserve
@@ -451,6 +449,19 @@ prepareSortedOffsets(
   locality didn't help performance.
   Apparently the cpu cache holds many rows of the corpus.
   */
+}
+
+static void
+prepareSortedOffsets(
+  Map* targetMap,
+  Map* corpusMap,
+  PointVector* sortedOffsets
+  )
+{
+  // Minimum().  Use smaller dimension of corpus and target.
+  gint width = (corpusMap->width < targetMap->width ? corpusMap->width : targetMap->width);
+  gint height = (corpusMap->height < targetMap->height ? corpusMap->height : targetMap->height);
+  prepareSortedOffsetsReference(width, height, sortedOffsets);
 }
 
 
@@ -485,6 +496,9 @@ clippedOrMaskedCorpus(
   #include "refinerThreaded.h"
 #else
   #include "refiner.h"
+#endif
+#ifdef SYNTH_CUDA
+  #include "refinerCuda.h"
 #endif
 
 /*
@@ -614,6 +628,11 @@ engine(
   // Commented out, no longer works since progress() is not visible in engine
   // progress(_("Resynthesizer: synthesizing"));
 
+#ifdef SYNTH_CUDA
+  // The GPU fills the target exactly as refiner() would, or leaves everything untouched for it.
+  if (!refinerCuda(&parameters, indices, targetMap, corpusMap, &hasValueMap, targetPoints, corpusPoints,
+      sortedOffsets, prng, corpusTargetMetric, progressCallback, contextInfo, cancelFlag))
+#endif
   refiner(
     parameters,
     indices,

@@ -94,6 +94,11 @@ else
 endif
 
 
+cuda_libs = []
+if get_option('synth-cuda')
+  subdir('cuda')
+endif
+
 # define meson var resynth_lib to the locally built library
 # !!! static and not installed
 resynth_lib = static_library('libresynthesizer-3.0',
@@ -103,6 +108,7 @@ resynth_lib = static_library('libresynthesizer-3.0',
     glib_dep,
   ],
   include_directories: resynthesizer_inc,
+  link_with: cuda_libs,
   c_args: [ '-DG_LOG_DOMAIN="LibResynthesizer"',  ],
   install: false,
 )
@@ -121,6 +127,7 @@ if get_option('build-libheal')
       glib_dep,
     ],
     include_directories: resynthesizer_inc,
+    link_with: cuda_libs,
     c_args: [ '-DG_LOG_DOMAIN="LibHeal"',  ],
     install: false,
   )
