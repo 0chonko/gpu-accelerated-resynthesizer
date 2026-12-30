@@ -1,0 +1,100 @@
+{"kind": "gpu", "name": "gpu", "case": "heal_brick", "when": "2026-12-25 17:35:11", "seconds": 0.237275, "exact": true, "other_cores": 1.16, "peak": 0.0}
+{"kind": "threaded", "name": "threaded-gcc", "case": "heal_brick", "when": "2026-12-25 17:35:16", "seconds": 0.770687, "exact": false, "other_cores": 1.25, "peak": 0.0, "cpu_seconds": 7.9, "differing": 0.9993}
+{"kind": "threaded", "name": "threaded-clang", "case": "heal_brick", "when": "2026-12-25 17:35:22", "seconds": 0.747042, "exact": false, "other_cores": 0.17, "peak": 0.0, "cpu_seconds": 7.4, "differing": 0.9989}
+{"kind": "gpu", "name": "gpu", "case": "brick_uncrop", "when": "2026-12-25 17:35:28", "seconds": 0.287155, "exact": true, "other_cores": 0.2, "peak": 0.0}
+{"kind": "threaded", "name": "threaded-gcc", "case": "brick_uncrop", "when": "2026-12-25 17:35:38", "seconds": 5.073964, "exact": false, "other_cores": 1.06, "peak": 1.07, "cpu_seconds": 56.0, "differing": 0.9987}
+{"kind": "threaded", "name": "threaded-clang", "case": "brick_uncrop", "when": "2026-12-25 17:35:48", "seconds": 5.488972, "exact": false, "other_cores": 1.03, "peak": 1.07, "cpu_seconds": 61.0, "differing": 0.9989}
+{"kind": "gpu", "name": "gpu", "case": "medium_heal", "when": "2026-12-25 17:35:54", "seconds": 0.705839, "exact": true, "other_cores": 0.27, "peak": 0.0}
+{"kind": "threaded", "name": "threaded-gcc", "case": "medium_heal", "when": "2026-12-25 17:36:17", "seconds": 17.145178, "exact": false, "other_cores": 1.0, "peak": 1.08, "cpu_seconds": 189.9, "differing": 0.9998}
+{"kind": "threaded", "name": "threaded-clang", "case": "medium_heal", "when": "2026-12-25 17:36:39", "seconds": 17.21952, "exact": false, "other_cores": 1.04, "peak": 1.07, "cpu_seconds": 191.7, "differing": 0.9998}
+{"kind": "gpu", "name": "gpu", "case": "medium_uncrop", "when": "2026-12-25 17:36:45", "seconds": 0.646279, "exact": true, "other_cores": 1.04, "peak": 0.0}
+{"kind": "threaded", "name": "threaded-gcc", "case": "medium_uncrop", "when": "2026-12-25 17:37:14", "seconds": 24.447662, "exact": false, "other_cores": 1.01, "peak": 1.05, "cpu_seconds": 270.8, "differing": 0.9998}
+{"kind": "threaded", "name": "threaded-clang", "case": "medium_uncrop", "when": "2026-12-25 17:37:45", "seconds": 25.071451, "exact": false, "other_cores": 1.07, "peak": 1.1, "cpu_seconds": 281.1, "differing": 0.9998}
+{"kind": "gpu", "name": "gpu", "case": "big_heal_scratch", "when": "2026-12-25 17:37:50", "seconds": 0.402048, "exact": true, "other_cores": 0.99, "peak": 0.0}
+{"kind": "threaded", "name": "threaded-gcc", "case": "big_heal_scratch", "when": "2026-12-25 17:38:04", "seconds": 7.68891, "exact": false, "other_cores": 0.86, "peak": 0.93, "cpu_seconds": 38.2, "differing": 0.9998}
+{"kind": "threaded", "name": "threaded-clang", "case": "big_heal_scratch", "when": "2026-12-25 17:38:17", "seconds": 8.365733, "exact": false, "other_cores": 1.02, "peak": 0.88, "cpu_seconds": 39.2, "differing": 0.9999}
+{"kind": "gpu", "name": "gpu", "case": "heal_brick", "when": "2026-12-25 17:38:23", "seconds": 0.211958, "exact": true, "other_cores": 0.11, "peak": 0.0}
+{"kind": "threaded", "name": "threaded-gcc", "case": "heal_brick", "when": "2026-12-25 17:38:29", "seconds": 0.997422, "exact": false, "other_cores": 0.19, "peak": 0.0, "cpu_seconds": 10.1, "differing": 0.9993}
+{"kind": "threaded", "name": "threaded-clang", "case": "heal_brick", "when": "2026-12-25 17:38:35", "seconds": 0.721629, "exact": false, "other_cores": 0.83, "peak": 0.0, "cpu_seconds": 7.3, "differing": 0.9994}
+{"kind": "gpu", "name": "gpu", "case": "brick_uncrop", "when": "2026-12-25 17:38:40", "seconds": 0.318166, "exact": true, "other_cores": 1.24, "peak": 0.0}
+{"kind": "threaded", "name": "threaded-gcc", "case": "brick_uncrop", "when": "2026-12-25 17:38:51", "seconds": 5.258767, "exact": false, "other_cores": 1.01, "peak": 0.99, "cpu_seconds": 57.6, "differing": 0.9987}
+{"kind": "threaded", "name": "threaded-clang", "case": "brick_uncrop", "when": "2026-12-25 17:39:01", "seconds": 5.391879, "exact": false, "other_cores": 0.98, "peak": 1.0, "cpu_seconds": 59.2, "differing": 0.9987}
+{"kind": "gpu", "name": "gpu", "case": "medium_heal", "when": "2026-12-25 17:39:07", "seconds": 0.733045, "exact": true, "other_cores": 1.36, "peak": 0.0}
+{"kind": "threaded", "name": "threaded-gcc", "case": "medium_heal", "when": "2026-12-25 17:39:29", "seconds": 16.578853, "exact": false, "other_cores": 1.05, "peak": 1.06, "cpu_seconds": 184.6, "differing": 0.9999}
+{"kind": "threaded", "name": "threaded-clang", "case": "medium_heal", "when": "2026-12-25 17:39:52", "seconds": 17.872904, "exact": false, "other_cores": 1.09, "peak": 1.15, "cpu_seconds": 197.8, "differing": 0.9998}
+{"kind": "gpu", "name": "gpu", "case": "medium_uncrop", "when": "2026-12-25 17:39:58", "seconds": 0.652437, "exact": true, "other_cores": 0.75, "peak": 0.0}
+{"kind": "threaded", "name": "threaded-gcc", "case": "medium_uncrop", "when": "2026-12-25 17:40:26", "seconds": 23.038483, "exact": false, "other_cores": 0.97, "peak": 1.04, "cpu_seconds": 254.4, "differing": 0.9997}
+{"kind": "threaded", "name": "threaded-clang", "case": "medium_uncrop", "when": "2026-12-25 17:40:56", "seconds": 25.165123, "exact": false, "other_cores": 1.32, "peak": 1.85, "cpu_seconds": 286.2, "differing": 0.9998}
+{"kind": "gpu", "name": "gpu", "case": "big_heal_scratch", "when": "2026-12-25 17:41:02", "seconds": 0.377718, "exact": true, "other_cores": 0.39, "peak": 0.0}
+{"kind": "threaded", "name": "threaded-gcc", "case": "big_heal_scratch", "when": "2026-12-25 17:41:15", "seconds": 7.76474, "exact": false, "other_cores": 1.01, "peak": 1.04, "cpu_seconds": 38.2, "differing": 0.9997}
+{"kind": "threaded", "name": "threaded-clang", "case": "big_heal_scratch", "when": "2026-12-25 17:41:29", "seconds": 8.188515, "exact": false, "other_cores": 1.05, "peak": 0.95, "cpu_seconds": 38.9, "differing": 0.9996}
+{"kind": "gpu", "name": "gpu", "case": "heal_brick", "when": "2026-12-25 17:41:34", "seconds": 0.201751, "exact": true, "other_cores": 0.21, "peak": 0.0}
+{"kind": "threaded", "name": "threaded-gcc", "case": "heal_brick", "when": "2026-12-25 17:41:40", "seconds": 0.801164, "exact": false, "other_cores": 0.3, "peak": 0.0, "cpu_seconds": 8.1, "differing": 0.9996}
+{"kind": "threaded", "name": "threaded-clang", "case": "heal_brick", "when": "2026-12-25 17:41:46", "seconds": 0.828822, "exact": false, "other_cores": 1.21, "peak": 0.0, "cpu_seconds": 8.5, "differing": 0.999}
+{"kind": "gpu", "name": "gpu", "case": "brick_uncrop", "when": "2026-12-25 17:41:51", "seconds": 0.306664, "exact": true, "other_cores": 1.37, "peak": 0.0}
+{"kind": "threaded", "name": "threaded-gcc", "case": "brick_uncrop", "when": "2026-12-25 17:42:02", "seconds": 5.238728, "exact": false, "other_cores": 1.32, "peak": 1.32, "cpu_seconds": 57.7, "differing": 0.9988}
+{"kind": "threaded", "name": "threaded-clang", "case": "brick_uncrop", "when": "2026-12-25 17:42:12", "seconds": 5.390793, "exact": false, "other_cores": 1.01, "peak": 0.98, "cpu_seconds": 59.6, "differing": 0.9988}
+{"kind": "gpu", "name": "gpu", "case": "medium_heal", "when": "2026-12-25 17:42:18", "seconds": 0.747353, "exact": true, "other_cores": 0.95, "peak": 0.0}
+{"kind": "threaded", "name": "threaded-gcc", "case": "medium_heal", "when": "2026-12-25 17:42:37", "seconds": 13.933973, "exact": false, "other_cores": 1.04, "peak": 1.01, "cpu_seconds": 153.9, "differing": 0.9999}
+{"kind": "threaded", "name": "threaded-clang", "case": "medium_heal", "when": "2026-12-25 17:42:59", "seconds": 16.66718, "exact": false, "other_cores": 1.0, "peak": 1.12, "cpu_seconds": 186.8, "differing": 0.9999}
+{"kind": "gpu", "name": "gpu", "case": "medium_uncrop", "when": "2026-12-25 17:43:05", "seconds": 0.622601, "exact": true, "other_cores": 0.29, "peak": 0.0}
+{"kind": "threaded", "name": "threaded-gcc", "case": "medium_uncrop", "when": "2026-12-25 17:43:34", "seconds": 24.567831, "exact": false, "other_cores": 1.11, "peak": 1.13, "cpu_seconds": 273.2, "differing": 0.9998}
+{"kind": "threaded", "name": "threaded-clang", "case": "medium_uncrop", "when": "2026-12-25 17:44:04", "seconds": 24.936878, "exact": false, "other_cores": 1.02, "peak": 1.09, "cpu_seconds": 281.9, "differing": 0.9998}
+{"kind": "gpu", "name": "gpu", "case": "big_heal_scratch", "when": "2026-12-25 17:44:10", "seconds": 0.399842, "exact": true, "other_cores": 1.29, "peak": 0.0}
+{"kind": "threaded", "name": "threaded-gcc", "case": "big_heal_scratch", "when": "2026-12-25 17:44:23", "seconds": 7.639281, "exact": false, "other_cores": 1.02, "peak": 0.92, "cpu_seconds": 38.3, "differing": 0.9998}
+{"kind": "threaded", "name": "threaded-clang", "case": "big_heal_scratch", "when": "2026-12-25 17:44:37", "seconds": 8.112118, "exact": false, "other_cores": 0.92, "peak": 0.91, "cpu_seconds": 37.6, "differing": 0.9997}
+{"kind": "gpu", "name": "gpu", "case": "big_heal_stains", "when": "2026-12-25 17:45:39", "seconds": 1.604922, "exact": true, "other_cores": 0.58, "peak": 0.0}
+{"kind": "threaded", "name": "threaded-gcc", "case": "big_heal_stains", "when": "2026-12-25 17:46:38", "seconds": 53.782243, "exact": false, "other_cores": 1.08, "peak": 1.19, "cpu_seconds": 572.7, "differing": 0.9998}
+{"kind": "threaded", "name": "threaded-clang", "case": "big_heal_stains", "when": "2026-12-25 17:52:06", "seconds": 54.380343, "exact": false, "other_cores": 1.35, "peak": 2.41, "cpu_seconds": 570.1, "differing": 0.9997}
+{"kind": "gpu", "name": "gpu", "case": "big_heal_hole", "when": "2026-12-25 17:52:13", "seconds": 2.486964, "exact": true, "other_cores": 1.21, "peak": 0.0}
+{"kind": "threaded", "name": "threaded-gcc", "case": "big_heal_hole", "when": "2026-12-25 17:53:41", "seconds": 82.310905, "exact": false, "other_cores": 1.27, "peak": 2.24, "cpu_seconds": 890.7, "differing": 0.9999}
+{"kind": "threaded", "name": "threaded-clang", "case": "big_heal_hole", "when": "2026-12-25 18:00:23", "seconds": 72.003014, "exact": false, "other_cores": 1.05, "peak": 1.14, "cpu_seconds": 772.8, "differing": 0.9999}
+{"kind": "gpu", "name": "gpu", "case": "big_uncrop_p24", "when": "2026-12-25 18:00:30", "seconds": 2.04482, "exact": true, "other_cores": 0.58, "peak": 0.0}
+{"kind": "threaded", "name": "threaded-gcc", "case": "big_uncrop_p24", "when": "2026-12-25 18:01:25", "seconds": 49.250148, "exact": false, "other_cores": 0.91, "peak": 0.99, "cpu_seconds": 484.2, "differing": 0.9999}
+{"kind": "threaded", "name": "threaded-clang", "case": "big_uncrop_p24", "when": "2026-12-25 18:02:21", "seconds": 50.971709, "exact": false, "other_cores": 1.0, "peak": 1.38, "cpu_seconds": 489.7, "differing": 0.9999}
+{"kind": "gpu", "name": "gpu", "case": "big_uncrop_border", "when": "2026-12-25 18:02:30", "seconds": 3.628766, "exact": true, "other_cores": 0.8, "peak": 0.0}
+{"kind": "threaded", "name": "threaded-gcc", "case": "big_uncrop_border", "when": "2026-12-25 18:05:25", "seconds": 169.602386, "exact": false, "other_cores": 1.08, "peak": 1.16, "cpu_seconds": 1900.8, "differing": 0.9998}
+{"kind": "threaded", "name": "threaded-clang", "case": "big_uncrop_border", "when": "2026-12-25 18:08:21", "seconds": 170.082135, "exact": false, "other_cores": 1.13, "peak": 1.9, "cpu_seconds": 1875.2, "differing": 0.9998}
+{"kind": "gpu", "name": "gpu", "case": "large_uncrop_6M", "when": "2026-12-25 18:46:41", "seconds": 5.231862, "exact": true, "other_cores": 0.83, "peak": 0.8}
+{"kind": "threaded", "name": "threaded-gcc", "case": "large_uncrop_6M", "when": "2026-12-25 18:51:13", "seconds": 266.352966, "exact": false, "other_cores": 1.16, "peak": 1.74, "cpu_seconds": 3017.4, "differing": 0.9999}
+{"kind": "threaded", "name": "threaded-clang", "case": "large_uncrop_6M", "when": "2026-12-25 18:55:41", "seconds": 262.125778, "exact": false, "other_cores": 1.22, "peak": 2.33, "cpu_seconds": 2966.9, "differing": 0.9999}
+{"kind": "gpu", "name": "gpu", "case": "big_heal_stains", "when": "2026-12-25 18:56:43", "seconds": 1.685776, "exact": true, "other_cores": 1.25, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "big_heal_hole", "when": "2026-12-25 18:56:56", "seconds": 2.38012, "exact": true, "other_cores": 0.49, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "big_uncrop_p24", "when": "2026-12-25 18:57:03", "seconds": 2.049611, "exact": true, "other_cores": 1.14, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "big_uncrop_border", "when": "2026-12-25 18:57:12", "seconds": 3.596373, "exact": true, "other_cores": 0.67, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "large_uncrop_6M", "when": "2026-12-25 18:57:22", "seconds": 5.200906, "exact": true, "other_cores": 0.84, "peak": 0.81}
+{"kind": "gpu", "name": "gpu", "case": "big_heal_stains", "when": "2026-12-25 18:57:29", "seconds": 1.684428, "exact": true, "other_cores": 1.18, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "big_heal_hole", "when": "2026-12-25 18:57:37", "seconds": 2.440241, "exact": true, "other_cores": 0.75, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "big_uncrop_p24", "when": "2026-12-25 18:57:44", "seconds": 2.014297, "exact": true, "other_cores": 0.9, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "big_uncrop_border", "when": "2026-12-25 18:57:54", "seconds": 3.708362, "exact": true, "other_cores": 1.77, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "large_uncrop_6M", "when": "2026-12-25 18:58:04", "seconds": 5.186717, "exact": true, "other_cores": 0.78, "peak": 0.85}
+{"kind": "gpu", "name": "gpu", "case": "heal_brick", "when": "2026-12-25 18:58:09", "seconds": 0.194956, "exact": true, "other_cores": 0.14, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "brick_uncrop", "when": "2026-12-25 18:58:15", "seconds": 0.287904, "exact": true, "other_cores": 0.13, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "medium_heal", "when": "2026-12-25 18:58:21", "seconds": 0.74121, "exact": true, "other_cores": 0.82, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "medium_uncrop", "when": "2026-12-25 18:58:27", "seconds": 0.63422, "exact": true, "other_cores": 1.0, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "big_heal_scratch", "when": "2026-12-25 18:58:32", "seconds": 0.374107, "exact": true, "other_cores": 0.87, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "big_heal_stains", "when": "2026-12-25 18:58:39", "seconds": 1.669214, "exact": true, "other_cores": 1.25, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "big_heal_hole", "when": "2026-12-25 18:58:47", "seconds": 2.436049, "exact": true, "other_cores": 1.31, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "big_uncrop_p24", "when": "2026-12-25 18:58:59", "seconds": 2.035796, "exact": true, "other_cores": 1.19, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "big_uncrop_border", "when": "2026-12-25 18:59:08", "seconds": 3.638046, "exact": true, "other_cores": 0.7, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "large_uncrop_6M", "when": "2026-12-25 18:59:19", "seconds": 5.213739, "exact": true, "other_cores": 0.86, "peak": 0.86}
+{"kind": "gpu", "name": "gpu", "case": "heal_brick", "when": "2026-12-25 18:59:24", "seconds": 0.206123, "exact": true, "other_cores": 1.19, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "brick_uncrop", "when": "2026-12-25 18:59:30", "seconds": 0.318859, "exact": true, "other_cores": 1.22, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "medium_heal", "when": "2026-12-25 18:59:36", "seconds": 0.729442, "exact": true, "other_cores": 1.05, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "medium_uncrop", "when": "2026-12-25 19:00:43", "seconds": 0.625464, "exact": true, "other_cores": 0.11, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "big_heal_scratch", "when": "2026-12-25 19:00:48", "seconds": 0.344487, "exact": true, "other_cores": 0.11, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "big_heal_stains", "when": "2026-12-25 19:00:55", "seconds": 1.650922, "exact": true, "other_cores": 0.93, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "big_heal_hole", "when": "2026-12-25 19:01:03", "seconds": 2.4573, "exact": true, "other_cores": 0.98, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "big_uncrop_p24", "when": "2026-12-25 19:01:10", "seconds": 2.008765, "exact": true, "other_cores": 1.33, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "big_uncrop_border", "when": "2026-12-25 19:01:19", "seconds": 3.65457, "exact": true, "other_cores": 1.36, "peak": 0.0}
+{"kind": "gpu", "name": "gpu", "case": "large_uncrop_6M", "when": "2026-12-25 19:01:30", "seconds": 5.181402, "exact": true, "other_cores": 0.81, "peak": 0.88}
+{"kind": "threaded", "name": "threaded-gcc", "case": "big_heal_stains", "when": "2026-12-25 19:03:26", "seconds": 55.827524, "exact": false, "other_cores": 1.18, "peak": 1.65, "cpu_seconds": 594.2, "differing": 0.9997}
+{"kind": "threaded", "name": "threaded-gcc", "case": "big_heal_hole", "when": "2026-12-25 19:04:54", "seconds": 82.073389, "exact": false, "other_cores": 1.26, "peak": 2.21, "cpu_seconds": 892.4, "differing": 0.9999}
+{"kind": "threaded", "name": "threaded-gcc", "case": "big_uncrop_p24", "when": "2026-12-25 19:05:51", "seconds": 51.249838, "exact": false, "other_cores": 1.13, "peak": 2.12, "cpu_seconds": 504.9, "differing": 0.9999}
+{"kind": "threaded", "name": "threaded-gcc", "case": "big_uncrop_border", "when": "2026-12-25 19:08:50", "seconds": 173.76637, "exact": false, "other_cores": 1.36, "peak": 2.67, "cpu_seconds": 1944.8, "differing": 0.9998}
+{"kind": "threaded", "name": "threaded-gcc", "case": "large_uncrop_6M", "when": "2026-12-25 19:13:18", "seconds": 263.121263, "exact": false, "other_cores": 1.37, "peak": 3.18, "cpu_seconds": 2985.9, "differing": 0.9999}
+{"kind": "threaded", "name": "threaded-gcc", "case": "big_heal_stains", "when": "2026-12-25 19:14:19", "seconds": 54.8613, "exact": false, "other_cores": 1.06, "peak": 1.09, "cpu_seconds": 582.0, "differing": 0.9997}
+{"kind": "threaded", "name": "threaded-gcc", "case": "big_heal_hole", "when": "2026-12-25 19:15:38", "seconds": 73.769297, "exact": false, "other_cores": 1.31, "peak": 3.06, "cpu_seconds": 790.8, "differing": 0.9999}
+{"kind": "threaded", "name": "threaded-gcc", "case": "big_uncrop_p24", "when": "2026-12-25 19:16:34", "seconds": 50.34533, "exact": false, "other_cores": 1.39, "peak": 3.22, "cpu_seconds": 494.2, "differing": 0.9999}
+{"kind": "threaded", "name": "threaded-gcc", "case": "big_uncrop_border", "when": "2026-12-25 19:19:29", "seconds": 169.591575, "exact": false, "other_cores": 1.11, "peak": 1.63, "cpu_seconds": 1890.2, "differing": 0.9998}
+{"kind": "threaded", "name": "threaded-gcc", "case": "large_uncrop_6M", "when": "2026-12-25 19:23:50", "seconds": 255.177658, "exact": false, "other_cores": 1.06, "peak": 1.17, "cpu_seconds": 2894.9, "differing": 0.9999}
