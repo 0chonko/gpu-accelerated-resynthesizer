@@ -1,9 +1,9 @@
 # Resynthesizer on the GPU
 
-A CUDA version of the engine in `../lib`. Same output, byte for byte.
+Command line tool and tests for the CUDA engine in `../lib/cuda`. To use it from GIMP see the README there.
 
 On images around 3000x4000 I get 33 to 228 times the speed of one CPU core, and 22 to 50 times the 12-thread build
-(RTX 3060 Ti, i7-11700). Command line only, not hooked into GIMP yet.
+(RTX 3060 Ti, i7-11700).
 
 ## Build and run
 
@@ -26,11 +26,12 @@ tests/gen_cases.py
 make cpu && tests/make_refs.py build/resynth-cpu
 make test        # GPU against CPU
 make test-emu    # no GPU needed
+tests/library.py REF   # the library built with synth-cuda; REF is reference/cpu_ref.c linked to it
 ```
 
 GPU tests go through `tools/gpurun`: one run at a time, 60 s limit, stays off a busy GPU.
 
 ## Where things are
 
-`src/main.cu` is the whole run. The algorithm is in `src/phases/`, the kernels in `src/cuda/`, random numbers in `src/rng/`,
-host setup in `src/host/`. How it works: [docs/DESIGN.md](docs/DESIGN.md). Earlier versions are in the git history (v1 to v7).
+`src/` has the tool (`main.cu`, `prep.c`); the engine is in `../lib/cuda`, see [DESIGN.md](../lib/cuda/DESIGN.md) for how it works.
+Earlier versions are in the git history (v1 to v7).

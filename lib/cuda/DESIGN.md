@@ -1,6 +1,6 @@
 # How it works
 
-The goal is the exact output of the single-threaded engine in `../lib`.
+The goal is the exact output of the single-threaded engine in `lib/`.
 
 ## What the CPU does
 
@@ -23,7 +23,7 @@ So a pixel depends on earlier ones through their values, their table entries and
 ## Guess, check, commit
 
 Take a window of upcoming targets (64 to 8192). Compute them all from what is known now. Then commit, in order, up to the first
-one whose inputs turned out wrong. A bad guess costs a round, never correctness. `make test-faults` guesses wrong on purpose.
+one whose inputs turned out wrong. A bad guess costs a round, never correctness. `make test-faults` in `gpu/` guesses wrong on purpose.
 
 | Phase | File | |
 |---|---|---|
@@ -53,6 +53,6 @@ Keep the check in `ph_Z`: stream position must equal the draws committed so far.
 
 ## Limits
 
-RGB only, uncrop filling order, outlier sensitivity 0.117, one image for target and corpus. No guide image, other orders or tiling.
+RGB without alpha, no guide maps, no seamless tiling. Anything else runs on the CPU. The command line tool only does the uncrop order.
 
-Debug switches are `ENGINE_*` variables, see `src/host/options.h`.
+The command line tool has debug switches, `ENGINE_*` variables, see `host/options.h`.

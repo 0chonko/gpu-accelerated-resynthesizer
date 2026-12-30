@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include "glibProxy.h"
 #include "coordinates.h"
@@ -30,7 +31,9 @@ static double secs(struct timespec a, struct timespec b)
   return (double)(b.tv_sec - a.tv_sec) + 1e-9 * (double)(b.tv_nsec - a.tv_nsec);
 }
 
-static void no_progress(int percent, void *ctx) { (void)percent; (void)ctx; }
+/* for tests/library.py: RESYNTH_TEST_CANCEL cancels on the first progress call */
+static int cancelled = 0;
+static void no_progress(int percent, void *ctx) { (void)percent; (void)ctx; if (getenv("RESYNTH_TEST_CANCEL")) cancelled = 1; }
 
 void store_betterment_stats(tBettermentKind kind) { (void)kind; }
 void reset_color_change(void) {}
@@ -80,17 +83,30 @@ int main(int argc, char **argv)
   }
   free(tmask); free(cmask);
 
+  /* RESYNTH_TEST_CROP="x y w h": a corpus image of its own size */
+  const char *crop = getenv("RESYNTH_TEST_CROP");
+  unsigned int cx, cy, cw, ch;
+  if (crop && sscanf(crop, "%u %u %u %u", &cx, &cy, &cw, &ch) == 4) {
+    Map part;
+    new_pixmap(&part, cw, ch, 4);
+    for (unsigned int y = 0; y < ch; ++y)
+      memcpy((Pixelel *)(void *)part.data->data + (size_t)y * cw * 4,
+             (Pixelel *)(void *)corpus_map.data->data + ((size_t)(y + cy) * w + cx) * 4, (size_t)cw * 4);
+    free_map(&corpus_map);
+    corpus_map = part;
+  }
+
   TFormatIndices indices;
   if (prepareImageFormatIndicesFromFormatType(&indices, T_RGB)) return 1;
   TImageSynthParameters p;
   setDefaultParams(&p);
-  p.matchContextType = 5;      /* uncrop ordering */
+  const char *context = getenv("RESYNTH_TEST_CONTEXT");
+  p.matchContextType = context ? atoi(context) : 5;      /* 5: uncrop ordering */
   p.mapWeight = 0.0f;
   p.sensitivityToOutliers = 0.117f;
   p.patchSize = (int)patch;
   p.maxProbeCount = (int)probes;
 
-  int cancelled = 0;
   struct timespec a, b;
   clock_gettime(CLOCK_MONOTONIC, &a);
   int error = engine(p, &indices, &target_map, &corpus_map, no_progress, NULL, &cancelled);
