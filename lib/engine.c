@@ -497,6 +497,9 @@ clippedOrMaskedCorpus(
 #else
   #include "refiner.h"
 #endif
+#ifdef SYNTH_CUDA
+  #include "refinerCuda.h"
+#endif
 
 /*
 The engine.
@@ -625,6 +628,11 @@ engine(
   // Commented out, no longer works since progress() is not visible in engine
   // progress(_("Resynthesizer: synthesizing"));
 
+#ifdef SYNTH_CUDA
+  // The GPU fills the target exactly as refiner() would, or leaves everything untouched for it.
+  if (!refinerCuda(&parameters, indices, targetMap, corpusMap, &hasValueMap, targetPoints, corpusPoints,
+      sortedOffsets, prng, corpusTargetMetric, progressCallback, contextInfo, cancelFlag))
+#endif
   refiner(
     parameters,
     indices,
