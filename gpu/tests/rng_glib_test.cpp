@@ -3,7 +3,7 @@
 #include <glib.h>
 #include <stdio.h>
 #include <chrono>
-#include "../src/rng/mtstream.h"
+#include "../../lib/cuda/rng/mtstream.h"
 struct GRandView { uint32_t mt[624]; unsigned mti; };   // layout of GLib's opaque struct _GRand (glib/grand.c)
 static double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 

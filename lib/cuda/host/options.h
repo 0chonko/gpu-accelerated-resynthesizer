@@ -19,6 +19,7 @@ struct Options {
   bool phase_time = false;    /* ENGINE_PHASETIME: time every kernel of every round (slower) */
   const char *timeline = 0;   /* ENGINE_TIMELINE: file for "seconds, pixel visits done" after every refill (tools/animation) */
   bool verify = false;        /* ENGINE_VERIFY: CPU emulation only, recheck every commit sequentially */
+  int (*tick)(void *, uint64_t) = 0; void *tick_ctx = 0;   /* called between launches with pixels done; 0 stops the run */
 };
 
 static bool parse_options(int argc, char **argv, Options &o)

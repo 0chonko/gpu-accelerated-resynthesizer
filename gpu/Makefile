@@ -13,8 +13,10 @@ STAGE  := $(B)/stage
 LIBSRC := engineParams imageFormat progress targetPixels map targetPointsOrder coordinates bounds
 LIBOBJ := $(LIBSRC:%=$(B)/lib/%.o)
 CFLAGS_LIB := -O3 -march=native -DG_LOG_DOMAIN='"r"' -I$(STAGE) -I$(STAGE)/lib $(GLIB_C) -w
-HEADERS := $(wildcard src/*/*.h src/*/*.cuh)
-NVFLAGS := -O3 -std=c++17 -arch=$(ARCH) -Xcompiler -mavx2 $(EXTRA)
+L       := ../lib/cuda
+HEADERS := $(wildcard $(L)/*.h $(L)/*/*.h $(L)/*/*.cuh)
+INC     := -I$(L) -I$(L)/host
+NVFLAGS = -O3 -std=c++17 -arch=$(ARCH) $(INC) -Xcompiler -mavx2 $(EXTRA)
 JUMP   := data/mtjump_L131072_S128.bin
 
 .PHONY: all help emu cpu cpu-threaded test test-emu test-pauses test-patch-sizes test-faults test-rng clean
@@ -27,14 +29,14 @@ $(STAGE)/.done: $(wildcard ../lib/*.c ../lib/*.h) reference/resynth-config.h
 	rm -rf $(STAGE) && mkdir -p $(STAGE) $(B)/lib && cp -rL ../lib $(STAGE)/lib && mkdir $(STAGE)/enginePlugin && cp ../enginePlugin/debug.h $(STAGE)/enginePlugin/ && cp reference/resynth-config.h $(STAGE)/ && touch $@
 $(B)/lib/%.o: $(STAGE)/.done
 	$(CC) $(CFLAGS_LIB) -c $(STAGE)/lib/$*.c -o $@
-$(B)/prep.o: src/host/prep.c src/host/prep.h $(STAGE)/.done
-	$(CC) $(CFLAGS_LIB) -fopenmp -c $< -o $@
+$(B)/prep.o: src/prep.c $(L)/host/prep.h $(STAGE)/.done
+	$(CC) $(CFLAGS_LIB) $(INC) -fopenmp -c $< -o $@
 $(B)/main_cuda.o: src/main.cu $(HEADERS)
 	@mkdir -p $(B)
 	$(NVCC) $(NVFLAGS) -DUSE_CUDA -DJUMP_TABLE_PATH=\"$(abspath $(JUMP))\" -c $< -o $@
 $(B)/main_emu.o: src/main.cu $(HEADERS)
 	@mkdir -p $(B)
-	$(CXX) -O3 -march=native -DEMU $(EXTRA) -x c++ -c $< -o $@
+	$(CXX) -O3 -march=native -DEMU $(INC) $(EXTRA) -x c++ -c $< -o $@
 $(B)/resynth-gpu: $(B)/main_cuda.o $(B)/prep.o $(LIBOBJ)
 	$(NVCC) -arch=$(ARCH) $^ -o $@ $(LIBS)
 $(B)/resynth-emu: $(B)/main_emu.o $(B)/prep.o $(LIBOBJ)
@@ -56,13 +58,13 @@ test-faults:                     ## deliberately broken builds: bad guesses stay
 test-rng: $(B)/rng_glib_test $(B)/rng_sparse_test     ## random numbers against GLib, and the two GPU methods against each other
 	$(B)/rng_glib_test 5000000
 	tools/gpurun $(B)/rng_sparse_test $(JUMP) 6469120 1000000000
-$(B)/rng_glib_test: tests/rng_glib_test.cpp src/rng/mtstream.h
+$(B)/rng_glib_test: tests/rng_glib_test.cpp $(L)/rng/mtstream.h
 	@mkdir -p $(B)
 	$(CXX) -O2 -march=native -std=c++17 $(GLIB_C) $< -o $@ $(GLIB_L)
-$(B)/rng_sparse_test: tests/rng_sparse_test.cu $(wildcard src/rng/*)
+$(B)/rng_sparse_test: tests/rng_sparse_test.cu $(wildcard $(L)/rng/*)
 	@mkdir -p $(B)
-	$(NVCC) $(NVFLAGS) $< -o $@
-$(B)/mtjump_gen: tools/mtjump_gen.cpp src/rng/mtstream.h
+	$(NVCC) $(NVFLAGS) -DUSE_CUDA $< -o $@
+$(B)/mtjump_gen: $(L)/rng/mtjump_gen.cpp $(L)/rng/mtstream.h
 	@mkdir -p $(B)
 	$(CXX) -O3 -march=native -std=c++17 $< -o $@
 clean:                           ## remove build/
@@ -72,4 +74,4 @@ help:                            ## this list
 
 .PHONY: complexity
 complexity:                      ## fail if a function got more complex than tools/complexity-baseline.json allows
-	tools/complexity.py tools/complexity-baseline.json src
+	tools/complexity.py tools/complexity-baseline.json src ../lib/cuda

@@ -4,10 +4,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <string>
 #ifdef USE_CUDA
 #include <cuda_runtime.h>
 #define HD __host__ __device__
-#define CK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) { fprintf(stderr, "CUDA error %s at %s:%d\n", cudaGetErrorString(e_), __FILE__, __LINE__); exit(3); } } while (0)
+#include <stdexcept>
+/* throws: the library falls back to the CPU engine, the command line tool exits */
+#define CK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) throw std::runtime_error(std::string(cudaGetErrorString(e_)) + " at " + __FILE__ + ":" + std::to_string(__LINE__)); } while (0)
 #ifdef __CUDA_ARCH__
 #define BSYNC() __syncthreads()
 #else

@@ -1,5 +1,6 @@
 #pragma once
 /* Fills the Dev struct: input maps, neighbour lists, per-target state, the window's work arrays and the probe kernels' corpus copy. */
+#include <stdexcept>
 #include <thread>
 #include <vector>
 #include "../core/state.h"
@@ -7,13 +8,14 @@
 #include "options.h"
 #include "prep.h"
 #ifdef USE_CUDA
-#include "../cuda/plan.cuh"
+#include "../kernels/plan.cuh"
 #endif
 
 /* Uploads that do not depend on the target order. They run on a thread while the host sorts the order; the CUDA context is created on
    another thread while the host reads the masks. */
 struct EarlyUpload {
-  std::thread init, upload; bool started = false; double t_init = 0; int patch;
+  std::thread init, upload; bool started = false; double t_init = 0; int patch; std::string error;
+  ~EarlyUpload() { if (upload.joinable()) upload.join(); if (init.joinable()) init.join(); }
   uint32_t *cpix = 0, *timg = 0; int32_t *cpts = 0, *nb[2] = {0, 0}, *nj[2] = {0, 0}; uint8_t *nc[2] = {0, 0};
   explicit EarlyUpload(int patch_) : patch(patch_)
   {
@@ -24,7 +26,7 @@ struct EarlyUpload {
   static void on_pack(PrepOut *o, void *self)
   {
     EarlyUpload *e = (EarlyUpload *)self; e->started = true;
-    e->upload = std::thread([o, e]() { e->init.join(); e->run(*o); });
+    e->upload = std::thread([o, e]() { e->init.join(); try { e->run(*o); } catch (const std::exception &x) { e->error = x.what(); } });
   }
   void run(const PrepOut &o)
   {
@@ -35,7 +37,11 @@ struct EarlyUpload {
       else { nb[t] = dalloc<int32_t>((size_t)o.N * patch, false); nj[t] = dalloc<int32_t>((size_t)o.N * patch, false); nc[t] = dalloc<uint8_t>(o.N, false); }
     }
   }
-  void finish(const PrepOut &o) { if (started) upload.join(); else { if (init.joinable()) init.join(); run(o); } }
+  void finish(const PrepOut &o)
+  {
+    if (started) upload.join(); else { if (init.joinable()) init.join(); run(o); }
+    if (!error.empty()) throw std::runtime_error(error);
+  }
 };
 
 #ifdef USE_CUDA

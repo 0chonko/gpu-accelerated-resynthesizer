@@ -192,7 +192,7 @@ static int plan_type(PrepOut *o, int type, const guint8 *hv0, PointVector so, co
       if (x < 0 || y < 0 || x >= W || y >= H) continue;
       size_t pi = (size_t)y * W + x;
       int32_t pt = pos2t[pi];
-      if (type == 0 && !(hv0[pi] || (pt >= 0 && pt < t))) continue;
+      if (!(hv0[pi] || (pt >= 0 && (type == 1 || pt < t)))) continue;
       jl[cnt] = pt; list[cnt++] = PACK(x, y);
       if (cnt >= P) break;
     }
@@ -301,14 +301,14 @@ int prep_run(int W, int H, const uint8_t *rgb, const uint8_t *tmask, const uint8
     long Rk = prep_initial_radius(); PointVector sortedOffsets = offsets_vec(W, H, Rk, &complete); toff = now() - ta;
     t5 = now();
     int ex = plan_type(o, 0, o->hv0, sortedOffsets, o->tpos, complete, pos2t);
-    if (!ex) ex = plan_type(o, 1, NULL, sortedOffsets, o->tpos, complete, pos2t);
+    if (!ex) ex = plan_type(o, 1, o->hv0, sortedOffsets, o->tpos, complete, pos2t);
     while (ex) {
       free(o->nb[0]); free(o->nc[0]); free(o->nj[0]);
       if (o->nb[1]) { free(o->nb[1]); free(o->nc[1]); free(o->nj[1]); o->nb[1] = NULL; }
       g_array_free(sortedOffsets, TRUE);
       Rk *= 2; double tf = now(); sortedOffsets = offsets_vec(W, H, Rk, &complete); toff += now() - tf;
       ex = plan_type(o, 0, o->hv0, sortedOffsets, o->tpos, complete, pos2t);
-      if (!ex) ex = plan_type(o, 1, NULL, sortedOffsets, o->tpos, complete, pos2t);
+      if (!ex) ex = plan_type(o, 1, o->hv0, sortedOffsets, o->tpos, complete, pos2t);
       fprintf(stderr, "offsets: bounded prefix exhausted, radius now %ld%s\n", Rk, complete ? " (full sort)" : "");
     }
     free(pos2t); g_array_free(sortedOffsets, TRUE);

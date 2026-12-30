@@ -51,6 +51,12 @@ public:
     CK(cudaStreamBeginCapture(st, cudaStreamCaptureModeGlobal)); enqueue_round();
     CK(cudaStreamEndCapture(st, &graph)); CK(cudaGraphInstantiate(&exec, graph, 0));
   }
+  ~RoundDriver()
+  {
+    if (!opt.phase_time) { cudaGraphExecDestroy(exec); cudaGraphDestroy(graph); }
+    for (auto &e : ev) cudaEventDestroy(e);
+    cudaStreamDestroy(st);
+  }
   Ctl run(Ctl c)
   {
 #ifdef TEST_UNORDERED_UPLOAD   /* fault injection: the bug described in docs/DESIGN.md; the check in ph_Z must catch it */
@@ -63,6 +69,7 @@ public:
       if (opt.phase_time) timed_round();
       else { for (int n = rounds_to_launch(c); n > 0; n--) CK(cudaGraphLaunch(exec, st)); CK(cudaStreamSynchronize(st)); }
       d2h(&c, d.ctl, 1);
+      if (opt.tick && !opt.tick(opt.tick_ctx, c.committed)) break;
     } while (c.status == ST_RUN);
     return c;
   }

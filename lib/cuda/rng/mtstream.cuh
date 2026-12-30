@@ -28,9 +28,10 @@
 #include <thread>
 #include <future>
 #include <memory>
+#include "../core/platform.h"
 #include "mtstream_ctl.h"
 
-#define MTS_CK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) { fprintf(stderr, "mtstream CUDA error %s at %s:%d\n", cudaGetErrorString(e_), __FILE__, __LINE__); abort(); } } while (0)
+#define MTS_CK(x) CK(x)
 #define MTS_CARRY_CAP (1u << 19)
 
 enum mts_backend { MTS_BACKEND_CPU = 0, MTS_BACKEND_BLOCK = 1, MTS_BACKEND_JUMP = 2 };

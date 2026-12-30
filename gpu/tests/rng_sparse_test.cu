@@ -3,7 +3,7 @@
    usage: rng_sparse_test JUMP_TABLE NCORPUS NDRAWS */
 #include <stdint.h>
 #include <stdio.h>
-#include "../src/rng/mtstream.cuh"
+#include "../../lib/cuda/rng/mtstream.cuh"
 __global__ void k_diff(const uint32_t *a, const uint32_t *b, uint32_t n, uint32_t *bad)
 { uint32_t c = 0; for (uint32_t i = blockIdx.x * 256 + threadIdx.x; i < n; i += gridDim.x * 256) c += a[i] != b[i]; if (c) atomicAdd(bad, c); }
 int main(int, char **v)

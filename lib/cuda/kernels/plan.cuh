@@ -1,7 +1,7 @@
 #pragma once
 /* Neighbour lists on the GPU.  Same result as plan_type() in host/prep.c, one thread per target:
    for target t the nearest sorted offsets that have a value when t is processed.  type 0 (pass 1): context pixel
-   (hv0) or a target with a smaller index; type 1 (later passes): every in-bounds pixel.  Self first.  Entries beyond nc are not written.
+   (hv0) or a target with a smaller index; type 1 (later passes): context or any target.  Self first.  Entries beyond nc are not written.
    A target that runs out of the bounded offset prefix before filling the patch is flagged and redone alone with a larger prefix. */
 #include "../core/platform.h"
 #include "../host/clock.h"
@@ -19,7 +19,7 @@ __global__ void k_state_init(const uint8_t *hv0, size_t pixels, int32_t *st)
   st[i] = hv0[i] ? -1 : -2;      /* targets are overwritten afterwards by k_pos2t (their hv0 is 0) */
 }
 
-/* one scan over the sorted offsets fills both lists: type 1 = first P in-bounds offsets, type 0 = first P that are context-with-value
+/* one scan over the sorted offsets fills both lists: type 1 = first P with a value by the end of pass 1, type 0 = first P that are context-with-value
    or a target with a smaller index.  P == 16: lists are built in local arrays and stored as int4 (a target's 16 entries are 64 aligned bytes). */
 template <int PF>
 __global__ void k_plan(int N, int W, int H, int P, const int32_t *tpos, const int32_t *st,
@@ -37,6 +37,7 @@ __global__ void k_plan(int N, int W, int H, int P, const int32_t *tpos, const in
     int2 o = __ldg(&off[j]); int x = px + o.x, y = py + o.y;
     if (x < 0 || y < 0 || x >= W || y >= H) continue;
     int32_t s = st[(size_t)y * W + x]; int32_t pk = (int32_t)((uint32_t)x | ((uint32_t)y << 16)); int32_t pt = s >= 0 ? s : -1;
+    if (s == -2) continue;                                      /* never gets a value */
     if (c1 < P) { b1[c1] = pk; j1[c1] = pt; c1++; }
     if (c0 < P && (s == -1 || (s >= 0 && s < t))) { b0[c0] = pk; j0[c0] = pt; c0++; }
   }
@@ -73,7 +74,7 @@ __global__ void k_plan_warp(int W, int H, int P, const int32_t *tpos, const int3
       int2 o = __ldg(&off[j]); int x = px + o.x, y = py + o.y;
       if (x >= 0 && y >= 0 && x < W && y < H) {
         int32_t s = st[(size_t)y * W + x]; pk = (int32_t)((uint32_t)x | ((uint32_t)y << 16)); pt = s >= 0 ? s : -1;
-        v1 = true; v0 = (s == -1 || (s >= 0 && s < t));
+        v1 = s != -2; v0 = (s == -1 || (s >= 0 && s < t));
       }
     }
     uint32_t m1 = __ballot_sync(0xffffffffu, v1), m0 = __ballot_sync(0xffffffffu, v0), lt = (1u << lane) - 1;
