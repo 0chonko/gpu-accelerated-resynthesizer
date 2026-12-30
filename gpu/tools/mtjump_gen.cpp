@@ -1,4 +1,4 @@
-// Generates the seed-independent GF(2) jump table for gpu/rng (L=2^17, Smax=128) into data/mtjump_L131072_S128.bin.
+// Generates the seed-independent GF(2) jump table for src/rng (L=2^17, Smax=128) into data/mtjump_L131072_S128.bin.
 // The polynomials depend only on the MT19937 recurrence, not on the seed.  usage: mtjump_gen OUT
 #include <cstdio>
 #include "../src/rng/mtstream.h"

@@ -1,10 +1,11 @@
-/* GPU neighbour planning (engine5_plan).  Reproduces prep.c plan_type() exactly, one thread per target:
+#pragma once
+/* Neighbour lists on the GPU.  Same result as plan_type() in host/prep.c, one thread per target:
    for target t the nearest sorted offsets that have a value when t is processed.  type 0 (pass 1): context pixel
    (hv0) or a target with a smaller index; type 1 (later passes): every in-bounds pixel.  Self first.  Entries beyond nc are not written.
    A target that runs out of the bounded offset prefix before filling the patch is flagged and redone alone with a larger prefix. */
-#pragma once
-#include <vector>
-#include "prep.h"
+#include "../core/platform.h"
+#include "../host/clock.h"
+#include "../host/prep.h"
 
 /* code per pixel: target index (>=0), -1 context with a value from the start, -2 context without a value */
 __global__ void k_pos2t(const int32_t *tpos, int N, int W, int32_t *st)

@@ -3,7 +3,7 @@
  *
  * Header only, plain C++11. Everything marked MTS_HD also compiles for CUDA. No CUDA needed to include it.
  *
- * GLib 2.86 facts reproduced here (verified bit for bit against the installed libglib):
+ * GLib 2.86 facts reproduced here (verified bit for bit against the installed libglib by tests/rng_glib_test.cpp):
  *   - MT19937, genrand_int32 with the 2002 seeding (1812433253), state = guint32 mt[624] + guint mti,
  *     regeneration is lazy: it happens at the call that finds mti >= 624.  No environment-variable legacy
  *     path exists in 2.86 (the old seed-array/4357 path only applies to mti == 625, never reached).
@@ -269,10 +269,8 @@ static inline bool mts_find_phi(mts_poly* phi) {
   std::vector<uint32_t> xs(NB + 2 * MTS_N + 8);
   uint32_t mt[MTS_N]; mts_seed(mt, 5489u);
   for (size_t i = 0; i < xs.size(); i++) {      /* x[n] for n>=1 are valid sequence elements; use n = 1.. */
-    uint32_t h = (uint32_t)(i % MTS_N);
     if (i < MTS_N) xs[i] = mt[i];
     else xs[i] = xs[i - MTS_N + MTS_M] ^ mts_twist(xs[i - MTS_N], xs[i - MTS_N + 1]);
-    (void)h;
   }
   std::vector<uint64_t> C(W, 0), B(W, 0), T(W), rs(W, 0);
   C[0] = 1; B[0] = 1; int L = 0, m = -1;

@@ -8,6 +8,7 @@
 #include <omp.h>
 #include <pthread.h>
 #include "prep.h"
+#include "clock.h"
 
 void store_betterment_stats(tBettermentKind kind) { (void)kind; }
 void reset_color_change(void) {}
@@ -18,7 +19,6 @@ void print_processor_time(void) {}
 
 typedef struct { GRand *prng; guint ncorp; } Priv;
 
-
 static int cmp_u64(const void *pa, const void *pb) { uint64_t a = *(const uint64_t *)pa, b = *(const uint64_t *)pb; return a < b ? -1 : a > b; }
 static int cmp_bounded(const void *pa, const void *pb)
 {
@@ -26,9 +26,9 @@ static int cmp_bounded(const void *pa, const void *pb)
   if (a[0] != b[0]) return a[0] < b[0] ? -1 : 1;
   return a[1] > b[1] ? -1 : 1;
 }
-/* Offsets with x^2+y^2 <= R2 inside the offset domain, ordered (distance^2 ascending, raster index DESCENDING); see the long
-   comment in orig/prep.c for why this is the prefix of the GLib sort.  Enumerates only the box |x|,|y| <= R (the original
-   scanned the whole (2w-1)(2h-1) domain, 50 ms on the page). */
+/* Offsets with x^2+y^2 <= R2 inside the offset domain, ordered (distance^2 ascending, raster index DESCENDING).
+   Why this is a prefix of the GLib sort: lessCartesian returns -1 or 1, never 0, so in GLib's merge a tie takes the element of the
+   right run first; by induction over the merge tree equal distances come out in descending original index.  Enumerates only the box |x|,|y| <= R. */
 static PointVector bounded_offsets(int w, int h, long R2)
 {
   long R = 0; while (R * R < R2) R++;
@@ -51,8 +51,6 @@ static PointVector bounded_offsets(int w, int h, long R2)
   free(t); return v;
 }
 
-static double now(void)
-{ struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec; }
 
 #define ux_(p) ((p) & 0xffff)
 #define uy_(p) ((int)((uint32_t)(p) >> 16))
@@ -118,7 +116,7 @@ static int order_fast(const int32_t *pts, guint N, GRand *prng, int32_t *out, in
   #pragma omp parallel for num_threads(nt) reduction(min:ulx,uly) reduction(max:lrx,lry)
   for (guint i = 0; i < N; i++) { int x = ux_(pts[i]), y = uy_(pts[i]); if (x < ulx) ulx = x; if (y < uly) uly = y; if (x > lrx) lrx = x; if (y > lry) lry = y; }
   int cx = (lrx - ulx) / 2 + ulx, cy = (lry - uly) / 2 + uly;
-  uint8_t *ray = malloc(N ? N : 1); uint16_t *rayw = malloc(sizeof(uint16_t) * (size_t)(N ? N : 1)); (void)ray;
+  uint16_t *rayw = malloc(sizeof(uint16_t) * (size_t)(N ? N : 1));
   q1 = now();
   guint mx[401]; memset(mx, 0, sizeof mx);
   /* second thread: the data independent band draws */
@@ -157,7 +155,7 @@ static int order_fast(const int32_t *pts, guint N, GRand *prng, int32_t *out, in
     for (guint i = 0; i < N; i++) { int32_t j = dj.jarr[i]; int32_t t = out[i]; out[i] = out[j]; out[j] = t; }
   }
   if (getenv("ENGINE_PREP_TIMING")) fprintf(stderr, "order: bounds %.3f rays %.3f keys %.3f radix %.3f wait-draws %.3f swaps %.3f\n", q1 - q0, q2 - q1, q3 - q2, q4 - q3, q5 - q4, now() - q5);
-  free(A); free(Bf); free(dj.jarr); free(rayw); free(ray);
+  free(A); free(Bf); free(dj.jarr); free(rayw);
   return nan;
 }
 
@@ -180,7 +178,6 @@ static int plan_type(PrepOut *o, int type, const guint8 *hv0, PointVector so, co
   o->nb[type] = malloc(sizeof(int32_t) * (size_t)N * P);
   o->nj[type] = malloc(sizeof(int32_t) * (size_t)N * P);
   o->nc[type] = malloc((size_t)N);
-  o->rend[type] = NULL; o->rounds[type] = 0;
   const guint K = so->len; const Coordinates *sov = (const Coordinates *)so->data;
   #pragma omp parallel for num_threads(o->nthreads ? o->nthreads : 4) schedule(static, 4096) reduction(|:exhausted)
   for (int t = 0; t < N; t++) {
@@ -224,13 +221,12 @@ int prep_offsets(const PrepOut *o, long R, int32_t **xy, int *K, int *complete)
   g_array_free(so, TRUE); return 0;
 }
 
-int prep_run_ex(int W, int H, const uint8_t *rgb, const uint8_t *tmask, const uint8_t *cmask,
-                int patch, int probes, int maxslots, int want_plan, PrepOut *o,
+int prep_run(int W, int H, const uint8_t *rgb, const uint8_t *tmask, const uint8_t *cmask,
+                int patch, int probes, int want_plan, PrepOut *o,
                 void (*after_pack)(PrepOut *, void *), void *ctx)
 {
-  double t0 = now();
   memset(o, 0, sizeof *o);
-  o->W = W; o->H = H; o->patch = patch; o->probes = probes; o->maxslots = maxslots;
+  o->W = W; o->H = H; o->patch = patch; o->probes = probes;
   const int nt = prep_nthreads(); o->nthreads = nt;
   const size_t pixels = (size_t)W * H;
   if (patch > IMAGE_SYNTH_MAX_NEIGHBORS) return IMAGE_SYNTH_ERROR_PATCH_SIZE_EXCEEDED;
@@ -276,7 +272,6 @@ int prep_run_ex(int W, int H, const uint8_t *rgb, const uint8_t *tmask, const ui
   }
   memcpy(o->hist, hist, sizeof hist); o->histn = o->ncorp;
   free(rowT); free(rowC);
-  double t1 = now();
 
   TPixelelMetricFunc ctm; TMapPixelelMetricFunc mm;
   quantizeMetricFuncs(p.sensitivityToOutliers, p.mapWeight, ctm, mm);
@@ -319,16 +314,10 @@ int prep_run_ex(int W, int H, const uint8_t *rgb, const uint8_t *tmask, const ui
     free(pos2t); g_array_free(sortedOffsets, TRUE);
   }
   double t6 = now();
-  o->t_pack = t1 - t0; o->t_prep = t1 - t0;
   o->t_offsets = toff; o->t_order = t4 - t3; o->t_plan = t6 - t5 - toff;
-  o->t_load = 0;
   Priv *pv = malloc(sizeof *pv); pv->prng = prng; pv->ncorp = (guint)o->ncorp; o->priv = pv;
   return 0;
 }
-
-int prep_run(int W, int H, const uint8_t *rgb, const uint8_t *tmask, const uint8_t *cmask,
-             int patch, int probes, int maxslots, PrepOut *o)
-{ return prep_run_ex(W, H, rgb, tmask, cmask, patch, probes, maxslots, 1, o, NULL, NULL); }
 
 void rng_fill(PrepOut *o, uint32_t *dst, uint64_t n)
 {
@@ -355,5 +344,5 @@ void prep_free(PrepOut *o)
   Priv *pv = (Priv *)o->priv;
   if (pv) { g_rand_free(pv->prng); free(pv); }
   free(o->cpix); free(o->timg); free(o->hv0); free(o->tpos); free(o->cpts);
-  for (int t = 0; t < 2; t++) { free(o->nj[t]); free(o->nb[t]); free(o->nc[t]); free(o->rend[t]); }
+  for (int t = 0; t < 2; t++) { free(o->nj[t]); free(o->nb[t]); free(o->nc[t]); }
 }

@@ -1,0 +1,53 @@
+--- a/lib/refinerThreaded.h
++++ b/lib/refinerThreaded.h
+@@ -309,6 +309,7 @@
+ 
+ 
+   SynthArgs synthArgs[THREAD_LIMIT];
++  GRand* own[THREAD_LIMIT]; for (guint i=0;i<THREAD_LIMIT;i++) own[i]=g_rand_new_with_seed(g_rand_int(prng));
+ 
+   debug("refinerThreaded\n");
+ 
+@@ -359,7 +360,7 @@
+         targetPoints,
+         corpusPoints,
+         sortedOffsets,
+-        prng,
++        own[threadIndex],
+         corpusTargetMetric, mapsMetric,
+         deepProgressCallback,
+         &progressRecord,
+--- a/lib/synthesize.h
++++ b/lib/synthesize.h
+@@ -158,14 +158,14 @@
+   )
+ {
+   neighbors[index].offset = offset;
+-  g_mutex_lock(&mutex);  // Read color and source atomically
++  ;  // Read color and source atomically
+   set_neighbor_state(index, neighbor_point, sourceOfMap, neighbors);
+   {
+   TPixelelIndex k;
+   for (k=0; k<indices->total_bpp; k++)  // !!! Copy whole Pixel, all pixelels
+     neighbors[index].pixel[k] = pixmap_index(targetMap, neighbor_point)[k];
+   }
+-  g_mutex_unlock(&mutex);
++  ;
+ }
+ 
+ 
+@@ -874,12 +874,12 @@
+         // Must be before we store the new color values.
+         integrate_color_change(position, indices, targetMap, corpusMap, bestMatchCorpusPoint); 
+ 
+-        g_mutex_lock(&mutex);    // Atomic write to color and sourceOf
++        ;    // Atomic write to color and sourceOf
+         // Save the new color values (!!! not the alpha) for this target point
+         setColor( indices, targetMap, position, corpusMap, bestMatchCorpusPoint);
+         setSourceOf(position, bestMatchCorpusPoint, sourceOfMap); /* Remember new source */
+         // printf("Position %d %d source %d %d\n", position.x, position.y, bestMatchCorpusPoint.x, bestMatchCorpusPoint.y);
+-        g_mutex_unlock(&mutex);
++        ;
+ 
+       } /* else same source for target */
+     } /* else match is same or worse */

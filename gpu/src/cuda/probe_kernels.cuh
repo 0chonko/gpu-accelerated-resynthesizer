@@ -1,9 +1,12 @@
-/* Random-probe kernels of the engine (phase H with TInfo/points batches).
+#pragma once
+/* Random-probe kernels (phase H).
    Input per round (device): tinfo[q] (<= 15 neighbours, self dropped), pts[q*NPR + j] = corpus point (x | y<<16) of probe j of set target q,
    outk[q] initialised to KEY_NONE.  Output: outk[q] = min over probes of (score << 10 | j) if it beats tinfo[q].init_key.
    Exactness: a probe is dropped only when (partial score, j) >= the target's bound, which is init or the key of a real probe, so the
    lexicographic minimum (score, probe number) can never be dropped, whatever the order, grouping or staleness of the bound. */
-#pragma once
+#include "../core/atomics.h"
+#include "../core/state.h"
+
 /* corpus bbox cropped, tiled in 32-byte sectors of 4x2 pixels (word = r | g<<8 | b<<16 | mask<<24, 0 outside the bbox) */
 struct FeTile42 {
   const uint32_t *__restrict__ pix; int x0, y0, bw, bh, tw;
@@ -13,6 +16,9 @@ struct FeTile42 {
 struct PK { const TInfo *info; const uint32_t *pts; uint32_t *out; FeTile42 fe; const uint16_t *met; int probes; Ctl *ctl; };
 struct MetSh { const uint16_t *s; __device__ __forceinline__ uint32_t operator()(int d) const { return s[d]; } };
 struct MetGl { const uint16_t *s; __device__ __forceinline__ uint32_t operator()(int d) const { return __ldg(s + d); } };
+
+/* best key of one target, shared by the threads of a block */
+struct BlockBound { volatile uint32_t *p; __device__ uint32_t get() const { return *p; } __device__ void upd(uint32_t k) { atomicMin((uint32_t *)p, k); } };
 
 /* large corpora (do not fit L2): one CTA per (target slice), bound shared in shared memory, two probes per thread in flight */
 __global__ void __launch_bounds__(64) k1_big(PK a)
@@ -25,7 +31,7 @@ __global__ void __launch_bounds__(64) k1_big(PK a)
     if (tid < (int)(sizeof(TInfo) / 4)) ((uint32_t *)&in)[tid] = ((const uint32_t *)(a.info + t))[tid];
     __syncthreads(); if (tid == 0) sb = in.init_key; __syncthreads();
     const int p0 = blockIdx.x * a.probes / S, p1 = (blockIdx.x + 1) * a.probes / S; const uint32_t *pts = a.pts + (size_t)t * NPR;
-    DBlock bd{&sb};
+    BlockBound bd{&sb};
     for (int base = p0; base < p1; base += T * 2) {
       int jj[2]; uint32_t pt[2], sum[2]; bool alive[2];
 #pragma unroll

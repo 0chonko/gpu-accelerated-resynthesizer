@@ -18,7 +18,7 @@
  *   MTS_BACKEND_JUMP  (b) GF(2) jump-ahead substreams, one block each, + count/scan/compact; falls back to (c) for
  *                         requests too small to amortise the substream setup
  *
- * engine7 addition: sparse start windows.  The characteristic polynomial phi of MT19937 has 135 terms, and over GF(2)
+ * Sparse start windows.  The characteristic polynomial phi of MT19937 has 135 terms, and over GF(2)
  * phi(t)^(2^k) = phi(t^(2^k)), so x[n + 19937*2^k] = XOR over the terms i < 19937 of phi of x[n + i*2^k], exactly.  While generating, the 624-word
  * window at every 2^k-th position is kept; once 19937 of them exist, each substream start window is the XOR of 134 kept windows
  * instead of about 10,000 shifted ones.  Until then (and after any serial step) the dense polynomials are used.
