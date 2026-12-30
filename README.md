@@ -1,75 +1,93 @@
-# GIMP Resynthesizer Plugin Suite
+# GPU-accelerated Resynthesizer
 
-A set of plugins for the free GIMP image editing app.
+[Resynthesizer](https://github.com/bootchk/resynthesizer)'s texture synthesis (heal, fill, extend a border) as a CUDA algorithm that
+writes **the same bytes** as the single-threaded CPU engine.
 
-  Copyright 2000 2008  Paul Francis Harrison  
-  Copyright 2002  Laurent Despeyroux  
-  Copyright 2002  David Rodríguez García  
-  Copyright 2010-2025  Lloyd Konneker  
-  Copyright 2022 itr-tert
+![CPU and GPU filling the border of the same page side by side](gpu/docs/cpu-vs-gpu.gif)
 
-[![Build Status](https://travis-ci.org/bootchk/resynthesizer.svg?branch=master)](https://travis-ci.org/bootchk/resynthesizer)
+*Filling 6.18 million pixels of a 3022 × 4185 page. Both sides are recorded runs, in real time until the GPU is done, then with the CPU
+sped up. The CPU was recorded on a busy machine, so its clock is scaled to its benchmark time. This GPU run took 5.3 s, a little over
+the 5.2 s median below.*
 
-A library implementing the "resynthesizer" algorithm for texture transfer among images.
+## Timings
 
-And a suite of plugins, that use the algorithm, for the GIMP image processing application.
-The plugins do _not_ come with GIMP, they are "third-party" plugins.
+RTX 3060 Ti against a Core i7-11700, 16-pixel patches, up to 500 random tries per pixel unless noted.
 
-## News
+| Job | Pixels filled | GPU | CPU, 1 core | CPU, 12 threads |
+|---|---:|---:|---:|---:|
+| Small heal | 25,600 | **0.22 s** | 1.3 s | 0.75 s |
+| Brick border | 114,852 | **0.31 s** | 12.9 s | 5.2 s |
+| Medium border | 546,000 | **0.64 s** | 65 s | 24 s |
+| Heal 220 stains | 693,340 | **1.6 s** | 265 s | 54 s |
+| 200 px border | 2,960,000 | **3.6 s** | 823 s | 170 s |
+| Full page | 6,177,950 | **5.2 s** | 1,145 s | 262 s |
+| Full page, 24 tries | 6,177,950 | **2.0 s** | 65 s | 50 s |
 
-The initial release of Resynthesizer for GIMP 3.0 API is tagged v3.0 in the branch "resynthesizer3."
+- Seven of the ten timed jobs; the chart below has all ten.
+- GPU times are medians of 5 runs and include CUDA start-up, transfers and preparation. File reading and writing are excluded.
+- CPU times are the faster of the gcc and clang builds (`-O3 -march=native`). Several long single-core jobs ran once per compiler.
+- The 12-thread build is Resynthesizer's `synth-threaded` option as shipped. Its output varies between runs.
+- Measured with the standalone engine, before it moved into `lib/cuda`. Raw data: [`gpu/bench/data`](gpu/bench/data).
+- One GPU, one CPU, and the large jobs all come from one book scan. Expect other speedups elsewhere.
 
-The GIMP API (libgimp) is stable between major releases.
-So Resynthesizer v3.0 should be compatible with future GIMP releases.
-You don't need to update Resynthesizer for every release of GIMP.
-Future releases of Resynthesizer should be compatible with any version of GIMP after 3.0.
-You don't need to update Resynthesizer unless you want bug fixes or new features.
+![GPU speedup over one CPU core and over 12 CPU threads for ten jobs](gpu/docs/speedup.png)
 
-Translations (internationalizations) are fixed as of 3.0.1.
-Resynthesizer 3.0.1 is compatible with GIMP 3.0 or later.
+## How it works
 
-An MS Windows build is not tested and not in the repo.
-It might be built in this repo when libgimp-3.0 becomes available in an image for runners of build jobs.
+The CPU engine fills one pixel at a time: each reads neighbours filled before it, and all share one random stream. The GPU version
+**guesses, checks and commits**:
 
-[Read about the branches](https://github.com/bootchk/resynthesizer/wiki/The-branches-of-the-repository)
+1. Compute a window of upcoming pixels at once, guessing where each starts in the random stream.
+2. Check, in order, that each read the same neighbours and random numbers the CPU would have.
+3. Keep everything before the first miss, and compute the rest again in the next round.
 
-The development model is: the resynthesizer3 branch is the main development branch.
-Fixes and enhancements will be made in that branch.
-You can expect the latest commit will work.
-Occasionally, I will tag a commit as a released version.
-The latest commit in the branch will have less real world testing than a tagged version.
+A wrong guess costs time, never correctness. The CPU's random numbers are reproduced on the GPU by jumping ahead in GLib's Mersenne Twister.
 
-The branch "master" is for GIMP 2.0 API and is essentially frozen.
+![Three rounds of a sliding window: checked pixels are kept, failed ones are computed again](gpu/docs/rounds.png)
 
-## Resources
+Full description: [`lib/cuda/DESIGN.md`](lib/cuda/DESIGN.md). The story behind it, with figures:
+[19 Minutes to 5 Seconds](https://blog.0chonko.dev/blog/exact-gpu-resynthesizer/).
 
-[Quick user's guide to the Resynthesizer plugins for GIMP](https://github.com/bootchk/resynthesizer/wiki/Quick-user's-guide-to-the-Resynthesizer-plugins-for-GIMP)
+## Quick start
 
-[Developer's guide](https://github.com/bootchk/resynthesizer/wiki/Developer's-guide-to-the-Resynthesizer-code-and-dependencies)
+Needs an NVIDIA GPU (Ampere or newer; tested on an RTX 3060 Ti only), CUDA (tested with 13.2), GLib 2 and gcc.
 
-More topics are in the [Resynthesizer wiki](https://github.com/bootchk/resynthesizer/wiki)
+**Command line:**
 
-## Installation
+```
+cd gpu
+make
+build/resynth-gpu WIDTH HEIGHT rgb.raw target.raw corpus.raw out.rgb 16 500
+```
 
-[install flatpaked Resynthesizer for Linux](https://github.com/bootchk/resynthesizer/wiki/Install-Resynthesizer#flatpak)
+Images are raw 8-bit RGB. Masks are one byte per pixel: 255 in `target.raw` means fill, 255 in `corpus.raw` means copy from.
 
-[install Resynthesizer for MacOS](https://github.com/bootchk/resynthesizer/wiki/Install-Resynthesizer#mac-osx)
+**In the engine library (GIMP 3), with CPU fallback:**
 
-[build from source](https://github.com/bootchk/resynthesizer/wiki/Build-Resynthesizer-from-source)
+```
+meson setup build -Dsynth-cuda=true
+ninja -C build
+```
 
-## Acknowledgements
+Add `-Dsynth-cuda-arch=sm_89` (or `make ARCH=sm_89`) for another GPU generation. `RESYNTH_CUDA=0` turns the GPU off and
+`RESYNTH_CUDA_LOG=1` prints which engine ran.
 
-Paul Harrison had the original idea and implementation.  He did the hard work, took the leap of faith and experimented with a new algorithm.  His [website](http://www.logarithmic.net/pfh/) has many examples of using the Resynthesizer, links to an explanation of the algorithm, and other cool ideas.
+## Limits
 
-I fixed a few bugs (due to changes in GIMP), rewrote the Scheme plugins into Python, wrote a few plugins, made it better deal with alpha (transparency), threaded it, and made it into a reentrant library in C.
+- The GPU runs for RGB images without alpha, with no guide map and no tiling, and at least 5,000 pixels to fill. Anything else, or a GPU
+  error, uses the CPU engine.
+- The GIMP plug-in builds with it, but it has **not been tried inside GIMP**. GIMP layers with an alpha channel use the CPU.
+- The output is the CPU engine's output, so the fill quality is too: faster, not better.
 
-Rob Antonishen contributed the basis for one plugin.  
+## Where things are
 
-Many people have helped with the build process and with translations.
+| Path | Contents |
+|---|---|
+| [`lib/cuda/`](lib/cuda/) | the GPU engine |
+| [`gpu/`](gpu/) | command-line tool, exactness tests, benchmark |
+| [`docs/RESYNTHESIZER.md`](docs/RESYNTHESIZER.md) | notes on the Resynthesizer GIMP plug-ins themselves |
 
-"itr-tert" ported the plugins to Scheme from Python 2.
+## Credits
 
-## License
-
-GNU General Public License v3.0
-
+Resynthesizer is by Paul Harrison, Lloyd Konneker and [contributors](AUTHORS). This fork adds the GPU engine. Licence: GPL,
+see [COPYING](COPYING).

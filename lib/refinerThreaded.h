@@ -4,7 +4,7 @@ Engine does repeated passes with a closed feedback loop to quit early if no impr
 
 First pass: target is empty and patches are shotgun patterns, i.e. sparse, mostly from outside the target.
 
-Second pass: target is synthesized but poorly.  Use patches from the poor target to refine the target.  
+Second pass: target is synthesized but poorly.  Use patches from the poor target to refine the target.
 Patches are non-sparse i.e. contiguous, but not necessarily square or symmetric.
 Second pass refines every pixel in the target.
 
@@ -54,6 +54,8 @@ Sept. 2011.  One experiment shows it is no faster, and produces different, grain
   #include <pthread.h>
 #endif
 
+// TODO this is a hack
+#include "../enginePlugin/debug.h"
 
 // When synthesize() is threaded, it needs a single argument.
 // Wrapper struct for single arg to synthesize
@@ -68,13 +70,13 @@ typedef struct synthArgsStruct {
   Map* recentProberMap; // IN/OUT
   Map* hasValueMap;     // IN/OUT
   Map* sourceOfMap;     // IN/OUT
-  pointVector targetPoints; // IN
-  pointVector corpusPoints; // IN
-  pointVector sortedOffsets; // IN
+  PointVector targetPoints; // IN
+  PointVector corpusPoints; // IN
+  PointVector sortedOffsets; // IN
   GRand *prng;
   gushort * corpusTargetMetric;   // array pointers TPixelelMetricFunc
   guint * mapsMetric;             // TMapPixelelMetricFunc
-  void (*deepProgressCallback)();         // void func(void)
+  void (*deepProgressCallback)(ProgressRecordT*);         // void func(void)
   ProgressRecordT *progressRecord;
   int* cancelFlag;  // flag set when canceled
 } SynthArgs;
@@ -96,24 +98,24 @@ newSynthesisArgs(
   Map* recentProberMap, // IN/OUT
   Map* hasValueMap,     // IN/OUT
   Map* sourceOfMap,     // IN/OUT
-  pointVector targetPoints, // IN
-  pointVector corpusPoints, // IN
-  pointVector sortedOffsets, // IN
+  PointVector targetPoints, // IN
+  PointVector corpusPoints, // IN
+  PointVector sortedOffsets, // IN
   GRand *prng,
   TPixelelMetricFunc corpusTargetMetric,  // array pointers
   TMapPixelelMetricFunc mapsMetric,
-  void (*deepProgressCallback)(),
+  void (*deepProgressCallback)(ProgressRecordT*),
   ProgressRecordT* progressRecord,
   int* cancelFlag
   )
 {
   args->parameters = parameters;
   args->threadIndex = threadIndex;
-  args->startTargetIndex = startTargetIndex; 
-  args->endTargetIndex = endTargetIndex; 
-  args->indices = indices; 
-  args->targetMap = targetMap; 
-  args->corpusMap = corpusMap;      
+  args->startTargetIndex = startTargetIndex;
+  args->endTargetIndex = endTargetIndex;
+  args->indices = indices;
+  args->targetMap = targetMap;
+  args->corpusMap = corpusMap;
   args->recentProberMap = recentProberMap;
   args->hasValueMap = hasValueMap;
   args->sourceOfMap = sourceOfMap;
@@ -134,29 +136,29 @@ static void *
 synthesisThread(void * uncastArgs)
 {
   SynthArgs* args = (SynthArgs *) uncastArgs;
-  
+
   // Unpack wrapped args
   TImageSynthParameters * parameters  = args->parameters;
   guint threadIndex                   = args->threadIndex;
   guint startTargetIndex              = args->startTargetIndex;
   guint endTargetIndex                = args->endTargetIndex;
-  TFormatIndices* indices             = args->indices; 
-  Map * targetMap                     = args->targetMap; 
-  Map* corpusMap                      = args->corpusMap;      
+  TFormatIndices* indices             = args->indices;
+  Map * targetMap                     = args->targetMap;
+  Map* corpusMap                      = args->corpusMap;
   Map* recentProberMap                = args->recentProberMap;
   Map* hasValueMap                    = args->hasValueMap;
   Map* sourceOfMap                    = args->sourceOfMap;
-  pointVector targetPoints            = args->targetPoints;      
-  pointVector corpusPoints            = args->corpusPoints;
-  pointVector sortedOffsets           = args->sortedOffsets;
+  PointVector targetPoints            = args->targetPoints;
+  PointVector corpusPoints            = args->corpusPoints;
+  PointVector sortedOffsets           = args->sortedOffsets;
   GRand *prng                         = args->prng;
   gushort * corpusTargetMetric        = args->corpusTargetMetric; // array pointers TPixelelMetricFunc
   guint * mapsMetric                  = args->mapsMetric;
-  void (*deepProgressCallback)()      = args->deepProgressCallback;
+  void (*deepProgressCallback)(ProgressRecordT*)      = args->deepProgressCallback;
   ProgressRecordT * progressRecord    = args->progressRecord;
   int* cancelFlag                     = args->cancelFlag;
 
-  
+
   gulong betters = synthesize(  // gulong so can be cast to void *
       parameters,
       threadIndex,
@@ -172,7 +174,7 @@ synthesisThread(void * uncastArgs)
       corpusPoints,
       sortedOffsets,
       prng,
-      corpusTargetMetric, 
+      corpusTargetMetric,
       mapsMetric,
       deepProgressCallback,
       progressRecord,	// parameters to progress callback.  progressRecord is in stack frame of refinerThreaded().
@@ -190,8 +192,8 @@ startThread(
   pthread_t* thread,
 #endif
   guint threadIndex,
-  guint start,
-  guint end,
+  guint startIndexTargetsPrefix,
+  guint endIndexTargetsPrefix,
   TImageSynthParameters* parameters,
   TFormatIndices* indices,
   Map* targetMap,
@@ -199,23 +201,25 @@ startThread(
   Map* recentProberMap,
   Map* hasValueMap,
   Map* sourceOfMap,
-  pointVector targetPoints,
-  pointVector corpusPoints,
-  pointVector sortedOffsets,
+  PointVector targetPoints,
+  PointVector corpusPoints,
+  PointVector sortedOffsets,
   GRand *prng,
   TPixelelMetricFunc corpusTargetMetric,  // array pointers
   TMapPixelelMetricFunc mapsMetric,
-  void (*deepProgressCallback)(),
+  void (*deepProgressCallback)(ProgressRecordT*),
   ProgressRecordT *progressRecord,
   int* cancelFlag
   )
 {
+  g_debug ("%s", G_STRFUNC);
+
   newSynthesisArgs(
     args,
     parameters,
-    threadIndex, // thread specific
-    start,      // thread specific
-    end,        // thread specific
+    threadIndex, 
+    startIndexTargetsPrefix,
+    endIndexTargetsPrefix,
     indices,
     targetMap,
     corpusMap,
@@ -226,7 +230,7 @@ startThread(
     corpusPoints,
     sortedOffsets,
     prng,
-    corpusTargetMetric, 
+    corpusTargetMetric,
     mapsMetric,
     deepProgressCallback,
     progressRecord,
@@ -236,10 +240,12 @@ startThread(
 #ifdef SYNTH_USE_GLIB_THREADS
   GError* error = NULL;
 
-  g_assert(g_thread_supported());
+  // Deprecated and not needed since glib-2.32
+  // g_assert(g_thread_supported());
+
   // old, deprecated: *thread = g_thread_create(synthesisThread, (void * __restrict__) args, TRUE, &error);
   *thread = g_thread_try_new(NULL, synthesisThread, (void * __restrict__) args, &error);
-  if (error != NULL) 
+  if (error != NULL)
   {
     printf("Error creating thread: %s\n", error->message);
     // Only for debugging:  app will likely crash.  Caller does not handle this error sufficiently.
@@ -256,7 +262,7 @@ startThread(
 
 // Alternative 1
 
-static void 
+static void
 refiner(
   TImageSynthParameters parameters,
   TFormatIndices* indices,
@@ -265,16 +271,16 @@ refiner(
   Map* recentProberMap,
   Map* hasValueMap,
   Map* sourceOfMap,
-  pointVector targetPoints,
-  pointVector corpusPoints,
-  pointVector sortedOffsets,
+  PointVector targetPoints,
+  PointVector corpusPoints,
+  PointVector sortedOffsets,
   GRand *prng,
   TPixelelMetricFunc corpusTargetMetric,  // array pointers
   TMapPixelelMetricFunc mapsMetric,
   void (*progressCallback)(int, void*),
   void *contextInfo,
   int* cancelFlag
-  ) 
+  )
 {
   guint pass;
   TRepetionParameters repetition_params;
@@ -282,7 +288,7 @@ refiner(
   // Threaded: use atomic add and mutexProgress when updating progress
   // !!! This is owned by parent, updated by child threads executing callback function deepProgressCallback.
   ProgressRecordT progressRecord;
-  
+
 
   // Synthesize in threads.  Note proxies in glibProxy.h for POSIX threads
 #ifdef SYNTH_USE_GLIB_THREADS
@@ -293,7 +299,7 @@ refiner(
   // If not using glib proxied to pthread by glibProxy.h
   g_mutex_init(&mutex);  // defined in synthesize.h
 
-  
+  g_debug ("%s max threads %d", G_STRFUNC, THREAD_LIMIT);
 #ifdef SYNTH_USE_GLIB_THREADS
   static GMutex mutexProgress;
 #else
@@ -303,6 +309,8 @@ refiner(
 
 
   SynthArgs synthArgs[THREAD_LIMIT];
+
+  debug("refinerThreaded\n");
 
   prepare_repetition_parameters(repetition_params, targetPoints->len);
 
@@ -314,18 +322,33 @@ refiner(
     &mutexProgress);
 
   // Assert threading system is init at startup time, after glib 2.32
-  
+
   for (pass=0; pass<MAX_PASSES; pass++)
-  { 
+  {
     guint endTargetIndex = repetition_params[pass][1];
     gulong betters = 0;
 
-    guint threadIndex;
-    for (threadIndex=0; threadIndex<THREAD_LIMIT; threadIndex++)
+
+    for (guint threadIndex=0; threadIndex<THREAD_LIMIT; threadIndex++)
     {
       startThread(
-        &synthArgs[threadIndex], &threads[threadIndex], threadIndex, // thread specific
-        0, endTargetIndex,      // Every thread works on a prefix of targetPoints, splits it modulo threadIndex
+        &synthArgs[threadIndex], 
+        &threads[threadIndex],  // Thread instance 
+        threadIndex,            // zero based ordinal of thread
+        /*
+        Every thread gets a prefix of targetPoints [0, endTargetIndex],
+        since each repetition i.e. pass has a different endTargetIndex,
+        i.e. works on a shrinking prefix of targetPoints.
+
+        Each thread works on a different subset of the prefix, splits it modulo threadIndex.
+        I.E. starts at the target point of its thread ordinal and skips every THREAD_LIMIT target points.
+        I.E. combs the prefix, not slices it.
+        
+        !!! 0 and endTargetIndex describe the size of the prefix of target points,
+        not which target points the thread combs over.
+        */
+        0, 
+        endTargetIndex,      
         &parameters,
         indices,
         targetMap,
@@ -345,7 +368,7 @@ refiner(
    }
 
    // Wait for threads to complete; rejoin them
-   for (threadIndex=0; threadIndex<THREAD_LIMIT; threadIndex++)
+   for (guint threadIndex=0; threadIndex<THREAD_LIMIT; threadIndex++)
    {
      gulong temp;
 
@@ -357,22 +380,22 @@ refiner(
      betters += temp;
    }
 
-    
+
     // nil unless DEBUG
     print_pass_stats(pass, repetition_params[pass][1], betters);
     // printf("Pass %d betters %ld\n", pass, betters);
-    
+
     /* Break if a small fraction of target is bettered
-    This is a fraction of total target points, 
+    This is a fraction of total target points,
     not the possibly smaller count of target attempts this pass.
     Or break on small integral change: if ( targetPoints_size / integralColorChange < 10 ) {
     */
-    if ( (float) betters / targetPoints->len < (IMAGE_SYNTH_TERMINATE_FRACTION) ) 
+    if ( (float) betters / targetPoints->len < (IMAGE_SYNTH_TERMINATE_FRACTION) )
     {
       // printf("Quitting early after %d passes. Betters %ld\n", pass+1, betters);
       break;
     }
-    
+
     // Simple progress: percent of passes complete.
     // This is not ideal, a maximum of MAX_PASSES callbacks, typically six.
     // And the later passes are much shorter than earlier passes.
@@ -401,9 +424,9 @@ refiner(
   Map* recentProberMap,
   Map* hasValueMap,
   Map* sourceOfMap,
-  pointVector targetPoints,
-  pointVector corpusPoints,
-  pointVector sortedOffsets,
+  PointVector targetPoints,
+  PointVector corpusPoints,
+  PointVector sortedOffsets,
   GRand *prng,
   TPixelelMetricFunc corpusTargetMetric,  // array pointers
   TMapPixelelMetricFunc mapsMetric,
@@ -443,7 +466,7 @@ refiner(
    * Note synthesis may quit early: then progress makes a large jump.
    */
   void
-  deepProgressCallback()
+  deepProgressCallback(ProgressRecordT*)
   {
     completedPixelCount += IMAGE_SYNTH_CALLBACK_COUNT;
     guint percentComplete = ((float)completedPixelCount/estimatedPixelCountToCompletion)*100;

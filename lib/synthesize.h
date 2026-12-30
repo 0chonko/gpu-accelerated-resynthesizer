@@ -47,19 +47,6 @@ Innermost routines of image synthesis.
   #define g_mutex_unlock(A)
 #endif
 
-
-// Match result kind
-typedef enum  BettermentKindEnum 
-{
-  PERFECT_MATCH,  // Patches equal
-  NO_BETTERMENT,  // Match worse than previous best
-  GENERIC_BETTERMENT,
-  NEIGHBORS_SOURCE,
-  RANDOM_CORPUS,
-  MAX_BETTERMENT_KIND
-} tBettermentKind;
-
-
 /*
 Is point in the target image or wrapped into it.
 
@@ -194,7 +181,7 @@ prepare_neighbors(
   Map* targetMap,
   Map* hasValueMap,
   Map* sourceOfMap,
-  pointVector sortedOffsets,
+  PointVector sortedOffsets,
   TNeighbor neighbors[]
   ) 
 {
@@ -271,7 +258,7 @@ computeBestFit(
   guint * const bestPatchDiff,  // OUT
   Coordinates * const bestMatchCorpusPoint, // OUT
   const guint countNeighbors,
-  const TNeighbor const neighbors[],
+  const TNeighbor neighbors[],
   tBettermentKind* latestBettermentKind,
   const tBettermentKind bettermentKind,
   const TPixelelMetricFunc corpusTargetMetric,  // array pointers
@@ -427,17 +414,17 @@ static guint
 synthesize(
   TImageSynthParameters *parameters,  // IN
   guint threadIndex,       // IN Zero if not threaded
-  guint startTargetIndex,  // IN
-  guint endTargetIndex,    // IN
+  guint startIndexTargetsPrefix,  // IN
+  guint endIndexTargetsPrefix,    // IN
   TFormatIndices* indices, // IN
   Map * targetMap,      // IN/OUT
   Map* corpusMap,       // IN
   Map* recentProberMap, // IN/OUT
   Map* hasValueMap,     // IN/OUT
   Map* sourceOfMap,     // IN/OUT
-  pointVector targetPoints, // IN
-  pointVector corpusPoints, // IN
-  pointVector sortedOffsets, // IN
+  PointVector targetPoints, // IN
+  PointVector corpusPoints, // IN
+  PointVector sortedOffsets, // IN
   GRand *prng,
   TPixelelMetricFunc corpusTargetMetric,  // array pointers
   TMapPixelelMetricFunc mapsMetric,
@@ -475,22 +462,41 @@ synthesize(
         target_index += 1)
 #endif
 
-  // Each thread works on a slice of targetPoints.  Starting at the threadIndex, incremented by count of threads.
-  // If there is no threads or only one thread, starts at startTargetIndex, increments by 1
-  for(target_index=startTargetIndex + threadIndex % THREAD_LIMIT;
-      target_index<endTargetIndex;
+  /*
+  Each thread works on a comb of targetPoints.  
+  Starting at the threadIndex, incremented by count of threads.
+
+  When built with threading, THREAD_LIMIT is say 12,
+  passed startTargetIndex is 0, and iteration starts at
+  0,1,...,11 .
+
+  When built without threading THREAD_LIMIT is one and thread_index is zero.
+  (or built with threading but the count of threads THREAD_LIMIT is one)
+  starts at first target point, and increments by 1.
+
+  Target points is randomized.
+  This is not synthesizing in order of coordinates of pixels, but in a random order of pixels.
+
+  Actually don't need modulo THREAD_LIMIT here,
+  caller ensures threadIndex is in range [0, THREAD_LIMIT-1]
+  */
+  for(target_index=startIndexTargetsPrefix + threadIndex % THREAD_LIMIT;
+      target_index<endIndexTargetsPrefix;
       target_index += THREAD_LIMIT)
   {
 #ifdef STATS
     countTargetTries += 1;
 #endif
     
-    #ifdef DEEP_PROGRESS
-    // Callback to the level which calculates percent and forwards to the ultimate calling process.
-    // Modulo is the intuitive way to do this.
-    // But here, we are testing for x lower bits all 1, say 4095, 1111111111.
-    // Don't AND with an arbitrary single bit, say 4096, since one bit is often set.
-    if ((target_index&IMAGE_SYNTH_CALLBACK_COUNT) == 0)
+
+    #ifdef SYNTH_DEEP_PROGRESS
+    /*
+    Callback to the level which calculates percent and forwards to the ultimate calling process.
+    Modulo is the intuitive way to do this.
+    But here, we are testing for x lower bits all 1, say 4095, 1111111111.
+    Don't AND with an arbitrary single bit, say 4096, since one bit is often set.
+    */
+    if ((target_index & IMAGE_SYNTH_CALLBACK_COUNT) == 0)
     {
       deepProgressCallback(progressCallbackParams);
       if (*cancelFlag) break; // for each target pixel
@@ -603,7 +609,7 @@ synthesize(
       }
     }
     
-    store_betterment_stats(matchResult);
+    store_betterment_stats(latestBettermentKind);
     /* DEBUG dump_target_resynthesis(position); */
     
     /*
@@ -623,7 +629,10 @@ synthesize(
       if ( ! equal_points(getSourceOf(position, sourceOfMap), bestMatchCorpusPoint) ) 
       {
         repeatCountBetters++;   /* feedback for termination. */
-        integrate_color_change(position); // Must be before we store the new color values.
+
+        // For debug
+        // Must be before we store the new color values.
+        integrate_color_change(position, indices, targetMap, corpusMap, bestMatchCorpusPoint); 
 
         g_mutex_lock(&mutex);    // Atomic write to color and sourceOf
         // Save the new color values (!!! not the alpha) for this target point

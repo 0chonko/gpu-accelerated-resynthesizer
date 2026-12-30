@@ -1,6 +1,4 @@
 /* 
-Fundamental types of the engine.
-
   Copyright (C) 2010, 2011  Lloyd Konneker
 
   This program is free software; you can redistribute it and/or modify
@@ -32,18 +30,9 @@ typedef struct {
   GArray * data;
   } Map;
 
-typedef guint8 Pixelel;
 
-/*
-Coordinates class
 
-!!! These are signed ints, can represent offsets or positive coordinates 
-Similar to GdkPoint.
-*/
-typedef struct {
-    gint x;
-    gint y;
-} Coordinates;
+
 
 
 extern void
@@ -98,4 +87,10 @@ interleave_mask(
   Map *mask
   );
 
-
+extern void
+blit_map(
+  Map* dest_map,
+  Map* source_map,
+  gint offset_x,
+  gint offset_y
+  );
