@@ -15,22 +15,19 @@ RTX 3060 Ti against a Core i7-11700, 16-pixel patches, up to 500 random tries pe
 
 | Job | Pixels filled | GPU | CPU, 1 core | CPU, 12 threads |
 |---|---:|---:|---:|---:|
-| Small heal | 25,600 | **0.22 s** | 1.3 s | 0.75 s |
-| Brick border | 114,852 | **0.31 s** | 12.9 s | 5.2 s |
-| Medium border | 546,000 | **0.64 s** | 65 s | 24 s |
-| Heal 220 stains | 693,340 | **1.6 s** | 265 s | 54 s |
-| 200 px border | 2,960,000 | **3.6 s** | 823 s | 170 s |
-| Full page | 6,177,950 | **5.2 s** | 1,145 s | 262 s |
-| Full page, 24 tries | 6,177,950 | **2.0 s** | 65 s | 50 s |
+| Heal | 25,600 | **0.22 s** | 1.3 s | 0.75 s |
+| Heal | 693,340 | **1.6 s** | 265 s | 54 s |
+| Border | 114,852 | **0.31 s** | 12.9 s | 5.2 s |
+| Border | 546,000 | **0.64 s** | 65 s | 24 s |
+| Border | 2,960,000 | **3.6 s** | 823 s | 170 s |
+| Border | 6,177,950 | **5.2 s** | 1,145 s | 262 s |
+| Border, 24 tries | 6,177,950 | **2.0 s** | 65 s | 50 s |
 
-- Seven of the ten timed jobs; the chart below has all ten.
 - GPU times are medians of 5 runs and include CUDA start-up, transfers and preparation. File reading and writing are excluded.
 - CPU times are the faster of the gcc and clang builds (`-O3 -march=native`). Several long single-core jobs ran once per compiler.
 - The 12-thread build is Resynthesizer's `synth-threaded` option as shipped. Its output varies between runs.
 - Measured with the standalone engine, before it moved into `lib/cuda`. Raw data: [`gpu/bench/data`](gpu/bench/data).
-- One GPU, one CPU, and the large jobs all come from one book scan. Expect other speedups elsewhere.
-
-![GPU speedup over one CPU core and over 12 CPU threads for ten jobs](gpu/docs/speedup.png)
+- One GPU, one CPU, and the large jobs all come from one source image. Expect other speedups elsewhere.
 
 ## How it works
 
